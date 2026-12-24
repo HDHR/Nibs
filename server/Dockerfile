@@ -9,10 +9,10 @@ RUN mkdir src \
     && echo "pub fn _dummy() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src target/release/deps/nibs_server* target/release/deps/libnibs_server* target/release/nibs-server
+    && rm -rf src target/release/deps/nibs_server* target/release/deps/libnibs_server* target/release/.fingerprint/nibs-server* target/release/nibs-server
 
 COPY src ./src
-RUN cargo build --release --locked && strip target/release/nibs-server
+RUN touch src/lib.rs src/main.rs && cargo build --release --locked && strip target/release/nibs-server
 
 FROM ${RUNTIME_IMAGE} AS runtime
 RUN apt-get update \
