@@ -1,0 +1,72 @@
+package com.hdhr.nibs
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hdhr.nibs.service.NotificationAccessHelper
+import com.hdhr.nibs.ui.MainViewModel
+import com.hdhr.nibs.ui.TransactionsScreen
+import com.hdhr.nibs.ui.theme.NibsTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels {
+        val app = application as NibsApplication
+        MainViewModel.Factory(
+            repository = app.repository,
+            copyPreferences = app.copyPreferences,
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        viewModel.setListenerEnabled(NotificationAccessHelper.isEnabled(this))
+
+        setContent {
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        viewModel.setListenerEnabled(NotificationAccessHelper.isEnabled(this@MainActivity))
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            NibsTheme {
+                TransactionsScreen(
+                    uiState = uiState,
+                    zoneId = viewModel.zoneId,
+                    onToggleSelection = viewModel::toggleSelection,
+                    onToggleSelectAllForDate = viewModel::toggleSelectAllForDate,
+                    onClearSelection = viewModel::clearSelection,
+                    onBuildCopyTotalText = viewModel::buildCopyTotalText,
+                    onBuildCopyBreakdownText = viewModel::buildCopyBreakdownText,
+                    onDeleteTransaction = viewModel::deleteTransaction,
+                    onUndoDelete = viewModel::undoDelete,
+                    onAddManualTransaction = viewModel::addManualTransaction,
+                    onCopyFormatChanged = viewModel::setCopyFormat,
+                    onClearUnmatchedLog = viewModel::clearUnmatchedLog,
+                    onOpenNotificationSettings = {
+                        NotificationAccessHelper.openNotificationListenerSettings(this@MainActivity)
+                    },
+                    onOpenBatterySettings = {
+                        NotificationAccessHelper.openBatteryOptimizationSettings(this@MainActivity)
+                    },
+                )
+            }
+        }
+    }
+}
