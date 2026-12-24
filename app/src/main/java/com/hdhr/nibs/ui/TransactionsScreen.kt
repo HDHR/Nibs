@@ -90,8 +90,11 @@ fun TransactionsScreen(
     onBuildCopyBreakdownText: () -> String,
     onDeleteTransaction: (Long) -> Unit,
     onUndoDelete: (Long) -> Unit,
-    onAddManualTransaction: (String, String, LocalDate, LocalTime) -> String?,
+    onAddManualTransaction: (String, String, LocalDate, LocalTime, Boolean) -> String?,
     onCopyFormatChanged: (CopyFormat) -> Unit,
+    onSaveBridgeConfig: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
+    onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
+    onRetryPendingForwards: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -248,6 +251,7 @@ fun TransactionsScreen(
 
     if (showAddDialog) {
         AddManualDialog(
+            showForwardOption = uiState.bridgeConfig.enabled && uiState.bridgeConfig.isConfigured,
             onDismiss = { showAddDialog = false },
             onSave = onAddManualTransaction,
         )
@@ -261,6 +265,9 @@ fun TransactionsScreen(
             onOpenNotificationSettings = onOpenNotificationSettings,
             onOpenBatterySettings = onOpenBatterySettings,
             onCopyFormatChanged = onCopyFormatChanged,
+            onSaveBridgeConfig = onSaveBridgeConfig,
+            onTestBridgeConnection = onTestBridgeConnection,
+            onRetryPendingForwards = onRetryPendingForwards,
             onClearUnmatchedLog = onClearUnmatchedLog,
         )
     }

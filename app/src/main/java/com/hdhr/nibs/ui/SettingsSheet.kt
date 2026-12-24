@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -19,9 +21,13 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,24 +35,34 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.hdhr.nibs.data.bridge.BridgeConfig
+import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
 import kotlinx.coroutines.launch
@@ -66,6 +82,9 @@ fun SettingsSheet(
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
     onCopyFormatChanged: (CopyFormat) -> Unit,
+    onSaveBridgeConfig: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
+    onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
+    onRetryPendingForwards: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -219,6 +238,49 @@ fun SettingsSheet(
                     HorizontalDivider()
                 }
 
+                item(key = "telegram_bridge") {
+                    TelegramBridgeCard(
+                        savedConfig = uiState.bridgeConfig,
+                        pendingForwards = uiState.pendingForwards,
+                        onSave = { enabled, url, token ->
+                            val error = onSaveBridgeConfig(enabled, url, token)
+                            if (error == null) {
+                                showInSheetMessage(
+                                    if (enabled) "Telegram bridge enabled" else "Telegram bridge disabled",
+                                )
+                            }
+                            error
+                        },
+                        onTest = { url, token, onDone ->
+                            scope.launch {
+                                try {
+                                    val result = onTestBridgeConnection(url, token)
+                                    showInSheetMessage(
+                                        result.fold(
+                                            onSuccess = { it },
+                                            onFailure = { it.message ?: "Connection test failed" },
+                                        ),
+                                    )
+                                } finally {
+                                    onDone()
+                                }
+                            }
+                        },
+                        onRetry = {
+                            if (uiState.bridgeConfig.enabled && uiState.bridgeConfig.isConfigured) {
+                                onRetryPendingForwards()
+                                showInSheetMessage("Retry queued")
+                            } else {
+                                showInSheetMessage("Enable and save the bridge first")
+                            }
+                        },
+                    )
+                }
+
+                item(key = "divider_3") {
+                    HorizontalDivider()
+                }
+
                 item(key = "unmatched_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -336,6 +398,191 @@ private fun UnmatchedLogRow(
                     contentDescription = "Copy raw notification",
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TelegramBridgeCard(
+    savedConfig: BridgeConfig,
+    pendingForwards: List<PendingForwardEntity>,
+    onSave: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
+    onTest: (serverUrl: String, ingestToken: String, onDone: () -> Unit) -> Unit,
+    onRetry: () -> Unit,
+) {
+    var enabled by remember(savedConfig) { mutableStateOf(savedConfig.enabled) }
+    var serverUrl by remember(savedConfig) { mutableStateOf(savedConfig.serverUrl) }
+    var ingestToken by remember(savedConfig) { mutableStateOf(savedConfig.ingestToken) }
+    var tokenVisible by remember { mutableStateOf(false) }
+    var isTesting by remember { mutableStateOf(false) }
+    var validationError by remember(savedConfig) { mutableStateOf<String?>(null) }
+
+    val failedRows = pendingForwards.filter { !it.lastError.isNullOrBlank() }
+    val statusText = when {
+        pendingForwards.isNotEmpty() && failedRows.isNotEmpty() -> {
+            "${failedRows.size} failed: ${failedRows.first().lastError}"
+        }
+        pendingForwards.isNotEmpty() -> "${pendingForwards.size} pending"
+        savedConfig.enabled && savedConfig.isConfigured -> "All synced"
+        else -> "Not configured"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Telegram bridge",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (enabled) {
+                            "Forwards new Honest alerts over HTTPS to your VPS."
+                        } else {
+                            "Off — app makes zero network requests"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = {
+                        enabled = it
+                        validationError = null
+                    },
+                )
+            }
+
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = {
+                    serverUrl = it
+                    validationError = null
+                },
+                label = { Text("Server URL (HTTPS)") },
+                placeholder = { Text("https://nibs.example.com") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            OutlinedTextField(
+                value = ingestToken,
+                onValueChange = {
+                    ingestToken = it
+                    validationError = null
+                },
+                label = { Text("Ingest token") },
+                singleLine = true,
+                visualTransformation = if (tokenVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                trailingIcon = {
+                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                        Icon(
+                            imageVector = if (tokenVisible) {
+                                Icons.Rounded.VisibilityOff
+                            } else {
+                                Icons.Rounded.Visibility
+                            },
+                            contentDescription = if (tokenVisible) "Hide token" else "Show token",
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            if (validationError != null) {
+                Text(
+                    text = validationError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        validationError = onSave(enabled, serverUrl, ingestToken)
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save")
+                }
+                OutlinedButton(
+                    enabled = !isTesting,
+                    onClick = {
+                        isTesting = true
+                        onTest(serverUrl, ingestToken) { isTesting = false }
+                    },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isTesting) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Text("Test")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (failedRows.isNotEmpty()) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                if (pendingForwards.isNotEmpty()) {
+                    TextButton(onClick = onRetry) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Retry",
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = "Bot token stays on your VPS. Setup guide: server/README.md",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

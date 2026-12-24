@@ -1,5 +1,7 @@
 package com.hdhr.nibs.ui
 
+import com.hdhr.nibs.data.bridge.BridgeConfig
+import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.TransactionEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
@@ -19,4 +21,6 @@ data class MainUiState(
     val copyFormat: CopyFormat = CopyFormat.WITH_RP,
     val isListenerEnabled: Boolean = false,
     val unmatchedNotifications: List<UnmatchedNotificationEntity> = emptyList(),
+    val bridgeConfig: BridgeConfig = BridgeConfig(),
+    val pendingForwards: List<PendingForwardEntity> = emptyList(),
 )

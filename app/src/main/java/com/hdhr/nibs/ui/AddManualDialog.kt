@@ -2,12 +2,14 @@ package com.hdhr.nibs.ui
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -18,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -27,14 +30,22 @@ import java.time.LocalTime
 
 @Composable
 fun AddManualDialog(
+    showForwardOption: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (merchant: String, amountInput: String, localDate: LocalDate, localTime: LocalTime) -> String?,
+    onSave: (
+        merchant: String,
+        amountInput: String,
+        localDate: LocalDate,
+        localTime: LocalTime,
+        forwardToBridge: Boolean,
+    ) -> String?,
 ) {
     val context = LocalContext.current
     var merchant by remember { mutableStateOf("") }
     var amountInput by remember { mutableStateOf("") }
     var selectedDate by remember { mutableStateOf(LocalDate.now()) }
     var selectedTime by remember { mutableStateOf(LocalTime.now().withSecond(0).withNano(0)) }
+    var forwardToBridge by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -103,6 +114,23 @@ fun AddManualDialog(
                         Text(DateLabelFormatter.formatLocalTime(selectedTime))
                     }
                 }
+                if (showForwardOption) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { forwardToBridge = !forwardToBridge },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            checked = forwardToBridge,
+                            onCheckedChange = { forwardToBridge = it },
+                        )
+                        Text(
+                            text = "Send to Telegram",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
                 if (errorMessage != null) {
                     Text(
                         text = errorMessage!!,
@@ -115,7 +143,13 @@ fun AddManualDialog(
         confirmButton = {
             TextButton(
                 onClick = {
-                    val error = onSave(merchant, amountInput, selectedDate, selectedTime)
+                    val error = onSave(
+                        merchant,
+                        amountInput,
+                        selectedDate,
+                        selectedTime,
+                        showForwardOption && forwardToBridge,
+                    )
                     if (error == null) {
                         onDismiss()
                     } else {

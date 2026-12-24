@@ -11,6 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hdhr.nibs.data.bridge.BridgeSyncScheduler
 import com.hdhr.nibs.service.NotificationAccessHelper
 import com.hdhr.nibs.ui.MainViewModel
 import com.hdhr.nibs.ui.TransactionsScreen
@@ -23,6 +24,9 @@ class MainActivity : ComponentActivity() {
         MainViewModel.Factory(
             repository = app.repository,
             copyPreferences = app.copyPreferences,
+            bridgePreferences = app.bridgePreferences,
+            bridgeApiClient = app.bridgeApiClient,
+            onRetryBridge = { BridgeSyncScheduler.enqueue(app, replace = true) },
         )
     }
 
@@ -58,6 +62,9 @@ class MainActivity : ComponentActivity() {
                     onUndoDelete = viewModel::undoDelete,
                     onAddManualTransaction = viewModel::addManualTransaction,
                     onCopyFormatChanged = viewModel::setCopyFormat,
+                    onSaveBridgeConfig = viewModel::saveBridgeConfig,
+                    onTestBridgeConnection = viewModel::testBridgeConnection,
+                    onRetryPendingForwards = viewModel::retryPendingForwards,
                     onClearUnmatchedLog = viewModel::clearUnmatchedLog,
                     onOpenNotificationSettings = {
                         NotificationAccessHelper.openNotificationListenerSettings(this@MainActivity)

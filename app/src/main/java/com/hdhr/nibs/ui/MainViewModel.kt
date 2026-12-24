@@ -3,6 +3,12 @@ package com.hdhr.nibs.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.hdhr.nibs.data.bridge.BridgeApiClient
+import com.hdhr.nibs.data.bridge.BridgeConfig
+import com.hdhr.nibs.data.bridge.BridgePreferences
+import com.hdhr.nibs.data.bridge.BridgeUrlValidator
+import com.hdhr.nibs.data.bridge.SendResult
+import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.format.ClipboardTextFormatter
 import com.hdhr.nibs.data.format.CopyFormat
 import com.hdhr.nibs.data.format.CopyLineItem
@@ -11,6 +17,7 @@ import com.hdhr.nibs.data.repo.TransactionRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -23,6 +30,9 @@ import java.time.ZoneId
 class MainViewModel(
     private val repository: TransactionRepository,
     private val copyPreferences: CopyPreferences,
+    private val bridgePreferences: BridgePreferences = NoOpBridgePreferences,
+    private val bridgeApiClient: BridgeApiClient = NoOpBridgeApiClient,
+    private val onRetryBridge: () -> Unit = {},
     private val todayProvider: () -> LocalDate = { LocalDate.now() },
     val zoneId: ZoneId = ZoneId.systemDefault(),
 ) : ViewModel() {
@@ -30,7 +40,7 @@ class MainViewModel(
     private val selectedIds = MutableStateFlow<Set<Long>>(emptySet())
     private val listenerEnabled = MutableStateFlow(false)
 
-    val uiState: StateFlow<MainUiState> = combine(
+    private val coreState = combine(
         repository.observeTransactions(),
         selectedIds,
         copyPreferences.copyFormat,
@@ -72,10 +82,24 @@ class MainViewModel(
             isListenerEnabled = isEnabled,
             unmatchedNotifications = unmatched,
         )
+    }
+
+    val uiState: StateFlow<MainUiState> = combine(
+        coreState,
+        bridgePreferences.config,
+        repository.observePendingForwards(),
+    ) { base, bridgeConfig, pendingForwards ->
+        base.copy(
+            bridgeConfig = bridgeConfig,
+            pendingForwards = pendingForwards,
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MainUiState(copyFormat = copyPreferences.copyFormat.value),
+        initialValue = MainUiState(
+            copyFormat = copyPreferences.copyFormat.value,
+            bridgeConfig = bridgePreferences.config.value,
+        ),
     )
 
     fun setListenerEnabled(enabled: Boolean) {
@@ -136,6 +160,7 @@ class MainViewModel(
         amountInput: String,
         localDate: LocalDate,
         localTime: LocalTime,
+        forwardToBridge: Boolean = false,
     ): String? {
         val cleanMerchant = merchant.trim()
         if (cleanMerchant.isEmpty()) {
@@ -161,13 +186,77 @@ class MainViewModel(
                 amountIdr = amountIdr,
                 postedAtMillis = postedAtMillis,
                 localDate = localDate,
+                forwardToBridge = forwardToBridge,
             )
         }
         return null
     }
 
+    fun saveBridgeConfig(enabled: Boolean, serverUrl: String, ingestToken: String): String? {
+        if (!enabled) {
+            bridgePreferences.save(
+                enabled = false,
+                serverUrl = serverUrl.trim().trimEnd('/'),
+                ingestToken = ingestToken.trim(),
+            )
+            return null
+        }
+        val cleanUrl = BridgeUrlValidator.validate(serverUrl).getOrElse {
+            return it.message ?: "Invalid server URL."
+        }
+        val cleanToken = ingestToken.trim()
+        if (cleanToken.isEmpty()) {
+            return "Enter your ingest token."
+        }
+        bridgePreferences.save(enabled = true, serverUrl = cleanUrl, ingestToken = cleanToken)
+        if (uiState.value.pendingForwards.isNotEmpty()) {
+            onRetryBridge()
+        }
+        return null
+    }
+
+    suspend fun testBridgeConnection(
+        serverUrl: String = bridgePreferences.config.value.serverUrl,
+        ingestToken: String = bridgePreferences.config.value.ingestToken,
+    ): Result<String> {
+        val cleanUrl = BridgeUrlValidator.validate(serverUrl).getOrElse {
+            return Result.failure(it)
+        }
+        val cleanToken = ingestToken.trim()
+        if (cleanToken.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Enter your ingest token."))
+        }
+        val testConfig = BridgeConfig(
+            enabled = true,
+            serverUrl = cleanUrl,
+            ingestToken = cleanToken,
+        )
+        return when (val result = bridgeApiClient.sendTest(testConfig)) {
+            SendResult.Success -> Result.success("Test message sent to Telegram")
+            is SendResult.PermanentError -> Result.failure(IllegalStateException("Test failed: ${result.message}"))
+            is SendResult.RetryableError -> Result.failure(IllegalStateException("Test failed (retryable): ${result.message}"))
+        }
+    }
+
+    fun retryPendingForwards() {
+        onRetryBridge()
+    }
+
     companion object {
         private val VALID_MANUAL_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")
+
+        private val NoOpBridgePreferences = object : BridgePreferences {
+            private val _config = MutableStateFlow(BridgeConfig())
+            override val config: StateFlow<BridgeConfig> = _config.asStateFlow()
+            override fun save(enabled: Boolean, serverUrl: String, ingestToken: String) = Unit
+        }
+
+        private val NoOpBridgeApiClient = object : BridgeApiClient {
+            override suspend fun sendTransaction(config: BridgeConfig, item: PendingForwardEntity): SendResult =
+                SendResult.PermanentError("Bridge client not configured")
+            override suspend fun sendTest(config: BridgeConfig): SendResult =
+                SendResult.PermanentError("Bridge client not configured")
+        }
     }
 
     fun setCopyFormat(format: CopyFormat) {
@@ -183,11 +272,20 @@ class MainViewModel(
     class Factory(
         private val repository: TransactionRepository,
         private val copyPreferences: CopyPreferences,
+        private val bridgePreferences: BridgePreferences,
+        private val bridgeApiClient: BridgeApiClient,
+        private val onRetryBridge: () -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(MainViewModel::class.java))
-            return MainViewModel(repository, copyPreferences) as T
+            return MainViewModel(
+                repository = repository,
+                copyPreferences = copyPreferences,
+                bridgePreferences = bridgePreferences,
+                bridgeApiClient = bridgeApiClient,
+                onRetryBridge = onRetryBridge,
+            ) as T
         }
     }
 }

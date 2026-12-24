@@ -1,5 +1,10 @@
 package com.hdhr.nibs.ui
 
+import com.hdhr.nibs.data.bridge.BridgeApiClient
+import com.hdhr.nibs.data.bridge.BridgeConfig
+import com.hdhr.nibs.data.bridge.BridgePreferences
+import com.hdhr.nibs.data.bridge.SendResult
+import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.TransactionEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
@@ -186,6 +191,111 @@ class MainViewModelTest {
         assertTrue(vm.uiState.value.selectedIds.isEmpty())
     }
 
+    @Test
+    fun `saveBridgeConfig rejects http URL when enabling and trims trailing slash on valid HTTPS`() = runTest(dispatcher) {
+        val pending = PendingForwardEntity(
+            id = 1L,
+            transactionId = 10L,
+            idempotencyKey = "k-1",
+            merchant = "ShopeePay",
+            amountIdr = 50_000L,
+            postedAtMillis = 1000L,
+            localDate = "2026-12-24",
+            createdAtMillis = 1000L,
+        )
+        val repo = FakeMainRepository(initialPending = listOf(pending))
+        val bridgePrefs = FakeBridgePreferences()
+        var retries = 0
+        val vm = MainViewModel(
+            repository = repo,
+            copyPreferences = FakeCopyPreferences(),
+            bridgePreferences = bridgePrefs,
+            onRetryBridge = { retries++ },
+            todayProvider = { fixedToday },
+            zoneId = jakartaZone,
+        )
+        collectInBackground(vm)
+
+        val httpError = vm.saveBridgeConfig(true, "http://example.com/", "secret-token")
+        assertNotNull(httpError)
+        assertEquals(BridgeConfig(), bridgePrefs.config.value)
+        assertEquals(0, retries)
+
+        val ok = vm.saveBridgeConfig(true, "  https://nibs.example.com///  ", "  secret-token  ")
+        assertNull(ok)
+        assertEquals(
+            BridgeConfig(enabled = true, serverUrl = "https://nibs.example.com", ingestToken = "secret-token"),
+            bridgePrefs.config.value,
+        )
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun `saveBridgeConfig disables cleanly even when URL and token are blank`() = runTest(dispatcher) {
+        val bridgePrefs = FakeBridgePreferences(
+            initial = BridgeConfig(enabled = true, serverUrl = "https://nibs.example.com", ingestToken = "tok"),
+        )
+        val vm = MainViewModel(
+            repository = FakeMainRepository(),
+            copyPreferences = FakeCopyPreferences(),
+            bridgePreferences = bridgePrefs,
+            todayProvider = { fixedToday },
+            zoneId = jakartaZone,
+        )
+        collectInBackground(vm)
+
+        val err = vm.saveBridgeConfig(false, "", "")
+        assertNull(err)
+        assertEquals(BridgeConfig(enabled = false, serverUrl = "", ingestToken = ""), bridgePrefs.config.value)
+    }
+
+    @Test
+    fun `addManualTransaction forwards forwardToBridge flag to repository`() = runTest(dispatcher) {
+        val repo = FakeMainRepository()
+        val vm = MainViewModel(repo, FakeCopyPreferences(), todayProvider = { fixedToday }, zoneId = jakartaZone)
+        collectInBackground(vm)
+
+        assertNull(vm.addManualTransaction("Kopi", "50000", fixedToday, LocalTime.of(10, 0), forwardToBridge = true))
+        assertEquals(listOf(true), repo.manualForwardFlags)
+
+        assertNull(vm.addManualTransaction("Teh", "15000", fixedToday, LocalTime.of(11, 0)))
+        assertEquals(listOf(true, false), repo.manualForwardFlags)
+    }
+
+    @Test
+    fun `pendingForwards flows into uiState and testBridgeConnection reports result`() = runTest(dispatcher) {
+        val pending = PendingForwardEntity(
+            id = 7L,
+            transactionId = 2L,
+            idempotencyKey = "k-7",
+            merchant = "HoYoverse",
+            amountIdr = 72_107L,
+            postedAtMillis = 5000L,
+            localDate = "2026-12-24",
+            attempts = 2,
+            lastError = "HTTP 502",
+            createdAtMillis = 5000L,
+        )
+        val repo = FakeMainRepository(initialPending = listOf(pending))
+        val bridgePrefs = FakeBridgePreferences(
+            initial = BridgeConfig(enabled = true, serverUrl = "https://nibs.example.com", ingestToken = "tok"),
+        )
+        val api = FakeBridgeApiClient(SendResult.Success)
+        val vm = MainViewModel(
+            repository = repo,
+            copyPreferences = FakeCopyPreferences(),
+            bridgePreferences = bridgePrefs,
+            bridgeApiClient = api,
+            todayProvider = { fixedToday },
+            zoneId = jakartaZone,
+        )
+        collectInBackground(vm)
+
+        assertEquals(listOf(pending), vm.uiState.value.pendingForwards)
+        assertTrue(vm.testBridgeConnection().isSuccess)
+        assertEquals("https://nibs.example.com", api.lastConfig?.serverUrl)
+    }
+
     private fun TestScope.collectInBackground(vm: MainViewModel) {
         backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
     }
@@ -208,12 +318,40 @@ private class FakeCopyPreferences : CopyPreferences {
     }
 }
 
+private class FakeBridgePreferences(
+    initial: BridgeConfig = BridgeConfig(),
+) : BridgePreferences {
+    private val _config = MutableStateFlow(initial)
+    override val config: StateFlow<BridgeConfig> = _config.asStateFlow()
+    override fun save(enabled: Boolean, serverUrl: String, ingestToken: String) {
+        _config.value = BridgeConfig(
+            enabled = enabled,
+            serverUrl = serverUrl.trim().trimEnd('/'),
+            ingestToken = ingestToken.trim(),
+        )
+    }
+}
+
+private class FakeBridgeApiClient(
+    private val result: SendResult,
+) : BridgeApiClient {
+    var lastConfig: BridgeConfig? = null
+    override suspend fun sendTransaction(config: BridgeConfig, item: PendingForwardEntity): SendResult = result
+    override suspend fun sendTest(config: BridgeConfig): SendResult {
+        lastConfig = config
+        return result
+    }
+}
+
 private class FakeMainRepository(
     initial: List<TransactionEntity> = emptyList(),
+    initialPending: List<PendingForwardEntity> = emptyList(),
 ) : TransactionRepository {
     private var nextId = (initial.maxOfOrNull { it.id } ?: 0L) + 1L
     private val rows = MutableStateFlow(initial)
     private val unmatched = MutableStateFlow<List<UnmatchedNotificationEntity>>(emptyList())
+    private val pending = MutableStateFlow(initialPending)
+    val manualForwardFlags = mutableListOf<Boolean>()
 
     override fun observeTransactions(): Flow<List<TransactionEntity>> =
         rows.map { list ->
@@ -226,6 +364,8 @@ private class FakeMainRepository(
         }
 
     override fun observeUnmatched(): Flow<List<UnmatchedNotificationEntity>> = unmatched
+
+    override fun observePendingForwards(): Flow<List<PendingForwardEntity>> = pending
 
     override suspend fun saveCapturedNotification(
         merchant: String,
@@ -243,6 +383,7 @@ private class FakeMainRepository(
         localDate: LocalDate,
         forwardToBridge: Boolean,
     ): Long {
+        manualForwardFlags.add(forwardToBridge)
         val id = nextId++
         rows.value = rows.value + TransactionEntity(
             id = id,
