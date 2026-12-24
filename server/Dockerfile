@@ -1,6 +1,7 @@
-# syntax=docker/dockerfile:1
+ARG RUST_IMAGE=rust:1-bookworm
+ARG RUNTIME_IMAGE=debian:bookworm-slim
 
-FROM rust:1-bookworm AS builder
+FROM ${RUST_IMAGE} AS builder
 WORKDIR /app
 
 COPY Cargo.toml Cargo.lock ./
@@ -13,7 +14,7 @@ RUN mkdir src \
 COPY src ./src
 RUN cargo build --release --locked && strip target/release/nibs-server
 
-FROM debian:bookworm-slim AS runtime
+FROM ${RUNTIME_IMAGE} AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
