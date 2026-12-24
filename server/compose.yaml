@@ -1,0 +1,25 @@
+services:
+  nibs-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nibs-server:latest
+    container_name: nibs-server
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # Bind localhost only; terminate HTTPS with Caddy, nginx, Traefik, or Cloudflare Tunnel.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - nibs_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  nibs_data:
