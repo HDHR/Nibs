@@ -95,6 +95,7 @@ fun TransactionsScreen(
     onSaveBridgeConfig: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
     onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
     onRetryPendingForwards: () -> Unit,
+    onDismissFailedForwards: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -268,6 +269,7 @@ fun TransactionsScreen(
             onSaveBridgeConfig = onSaveBridgeConfig,
             onTestBridgeConnection = onTestBridgeConnection,
             onRetryPendingForwards = onRetryPendingForwards,
+            onDismissFailedForwards = onDismissFailedForwards,
             onClearUnmatchedLog = onClearUnmatchedLog,
         )
     }

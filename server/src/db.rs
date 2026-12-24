@@ -153,6 +153,19 @@ impl Store {
         Ok(rows)
     }
 
+    pub fn is_notified(&self, id: i64) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
+        let notified: Option<i64> = conn
+            .query_row(
+                "SELECT notified FROM transactions WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("failed to check notified status: {e}"))?;
+        Ok(notified == Some(1))
+    }
+
     pub fn toggle_selected(&self, id: i64) -> Result<Option<TransactionRow>, String> {
         let conn = self.conn.lock().map_err(|_| "db lock poisoned".to_string())?;
         let changed = conn

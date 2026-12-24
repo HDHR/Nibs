@@ -296,6 +296,49 @@ class MainViewModelTest {
         assertEquals("https://nibs.example.com", api.lastConfig?.serverUrl)
     }
 
+    @Test
+    fun `addManualTransaction rejects merchant longer than 200 chars`() = runTest(dispatcher) {
+        val repo = FakeMainRepository()
+        val vm = MainViewModel(repo, FakeCopyPreferences(), todayProvider = { fixedToday }, zoneId = jakartaZone)
+        collectInBackground(vm)
+
+        assertNotNull(vm.addManualTransaction("A".repeat(201), "15000", fixedToday, LocalTime.of(10, 0)))
+        assertNull(vm.addManualTransaction("A".repeat(200), "15000", fixedToday, LocalTime.of(10, 0)))
+    }
+
+    @Test
+    fun `dismissFailedForwards deletes only rows with lastError`() = runTest(dispatcher) {
+        val failed = PendingForwardEntity(
+            id = 1L,
+            transactionId = 10L,
+            idempotencyKey = "k-1",
+            merchant = "Bad",
+            amountIdr = 10_000L,
+            postedAtMillis = 1000L,
+            localDate = "2026-12-24",
+            attempts = 1,
+            lastError = "Rejected: HTTP 400",
+            createdAtMillis = 1000L,
+        )
+        val waiting = PendingForwardEntity(
+            id = 2L,
+            transactionId = 20L,
+            idempotencyKey = "k-2",
+            merchant = "Good",
+            amountIdr = 20_000L,
+            postedAtMillis = 2000L,
+            localDate = "2026-12-24",
+            createdAtMillis = 2000L,
+        )
+        val repo = FakeMainRepository(initialPending = listOf(failed, waiting))
+        val vm = MainViewModel(repo, FakeCopyPreferences(), todayProvider = { fixedToday }, zoneId = jakartaZone)
+        collectInBackground(vm)
+
+        vm.dismissFailedForwards()
+
+        assertEquals(listOf(waiting), vm.uiState.value.pendingForwards)
+    }
+
     private fun TestScope.collectInBackground(vm: MainViewModel) {
         backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
     }
@@ -323,12 +366,13 @@ private class FakeBridgePreferences(
 ) : BridgePreferences {
     private val _config = MutableStateFlow(initial)
     override val config: StateFlow<BridgeConfig> = _config.asStateFlow()
-    override fun save(enabled: Boolean, serverUrl: String, ingestToken: String) {
+    override fun save(enabled: Boolean, serverUrl: String, ingestToken: String): Boolean {
         _config.value = BridgeConfig(
             enabled = enabled,
             serverUrl = serverUrl.trim().trimEnd('/'),
             ingestToken = ingestToken.trim(),
         )
+        return true
     }
 }
 
@@ -413,5 +457,9 @@ private class FakeMainRepository(
 
     override suspend fun clearUnmatchedLog() {
         unmatched.value = emptyList()
+    }
+
+    override suspend fun deletePendingForward(id: Long) {
+        pending.value = pending.value.filterNot { it.id == id }
     }
 }

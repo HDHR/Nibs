@@ -90,7 +90,7 @@ fn validate_request(req: IngestRequest) -> Result<NewTransaction, &'static str> 
         return Err("postedAtMillis must be positive");
     }
 
-    if NaiveDate::parse_from_str(&req.local_date, "%Y-%m-%d").is_err() {
+    if req.local_date.len() != 10 || NaiveDate::parse_from_str(&req.local_date, "%Y-%m-%d").is_err() {
         return Err("localDate must be yyyy-MM-dd");
     }
 
@@ -159,15 +159,17 @@ async fn ingest_transaction<C: TelegramClient + 'static>(
             Json(json!({ "status": "duplicate", "id": row.id })),
         )
             .into_response(),
-        InsertOutcome::Inserted(row) => match state.bot.send_transaction_alert(&row).await {
-            Ok(msg_id) => {
-                let _ = state.store.mark_notified(row.id, Some(msg_id));
-                (
-                    StatusCode::OK,
-                    Json(json!({ "status": "accepted", "id": row.id })),
-                )
-                    .into_response()
-            }
+        InsertOutcome::Inserted(row) => match state.bot.try_notify_transaction(&row).await {
+            Ok(Some(_)) => (
+                StatusCode::OK,
+                Json(json!({ "status": "accepted", "id": row.id })),
+            )
+                .into_response(),
+            Ok(None) => (
+                StatusCode::OK,
+                Json(json!({ "status": "accepted_pending_notify", "id": row.id })),
+            )
+                .into_response(),
             Err(err) => {
                 eprintln!("nibs-server: alert send failed for row {}: {err}", row.id);
                 (

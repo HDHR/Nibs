@@ -33,6 +33,7 @@ class MainViewModel(
     private val bridgePreferences: BridgePreferences = NoOpBridgePreferences,
     private val bridgeApiClient: BridgeApiClient = NoOpBridgeApiClient,
     private val onRetryBridge: () -> Unit = {},
+    private val onCancelBridge: () -> Unit = {},
     private val todayProvider: () -> LocalDate = { LocalDate.now() },
     val zoneId: ZoneId = ZoneId.systemDefault(),
 ) : ViewModel() {
@@ -166,6 +167,9 @@ class MainViewModel(
         if (cleanMerchant.isEmpty()) {
             return "Enter a merchant name."
         }
+        if (cleanMerchant.codePointCount(0, cleanMerchant.length) > MAX_MERCHANT_CODE_POINTS) {
+            return "Merchant name must be $MAX_MERCHANT_CODE_POINTS characters or fewer."
+        }
         val trimmedAmount = amountInput.trim()
         if (!VALID_MANUAL_IDR_REGEX.matches(trimmedAmount)) {
             return "Enter a whole Rupiah amount (e.g. 150000 or 150.000)."
@@ -194,11 +198,15 @@ class MainViewModel(
 
     fun saveBridgeConfig(enabled: Boolean, serverUrl: String, ingestToken: String): String? {
         if (!enabled) {
-            bridgePreferences.save(
+            val saved = bridgePreferences.save(
                 enabled = false,
                 serverUrl = serverUrl.trim().trimEnd('/'),
                 ingestToken = ingestToken.trim(),
             )
+            if (!saved) {
+                return "Could not securely save bridge settings on this device."
+            }
+            onCancelBridge()
             return null
         }
         val cleanUrl = BridgeUrlValidator.validate(serverUrl).getOrElse {
@@ -208,7 +216,13 @@ class MainViewModel(
         if (cleanToken.isEmpty()) {
             return "Enter your ingest token."
         }
-        bridgePreferences.save(enabled = true, serverUrl = cleanUrl, ingestToken = cleanToken)
+        if (cleanToken.contains('\r') || cleanToken.contains('\n')) {
+            return "Ingest token must not contain line breaks."
+        }
+        val saved = bridgePreferences.save(enabled = true, serverUrl = cleanUrl, ingestToken = cleanToken)
+        if (!saved) {
+            return "Could not securely save token on this device."
+        }
         if (uiState.value.pendingForwards.isNotEmpty()) {
             onRetryBridge()
         }
@@ -233,6 +247,7 @@ class MainViewModel(
         )
         return when (val result = bridgeApiClient.sendTest(testConfig)) {
             SendResult.Success -> Result.success("Test message sent to Telegram")
+            is SendResult.RejectedError -> Result.failure(IllegalStateException("Test failed: ${result.message}"))
             is SendResult.PermanentError -> Result.failure(IllegalStateException("Test failed: ${result.message}"))
             is SendResult.RetryableError -> Result.failure(IllegalStateException("Test failed (retryable): ${result.message}"))
         }
@@ -242,13 +257,26 @@ class MainViewModel(
         onRetryBridge()
     }
 
+    fun dismissFailedForwards() {
+        val failedIds = uiState.value.pendingForwards
+            .filter { !it.lastError.isNullOrBlank() }
+            .map { it.id }
+        if (failedIds.isEmpty()) return
+        viewModelScope.launch {
+            for (id in failedIds) {
+                repository.deletePendingForward(id)
+            }
+        }
+    }
+
     companion object {
+        private const val MAX_MERCHANT_CODE_POINTS = 200
         private val VALID_MANUAL_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")
 
         private val NoOpBridgePreferences = object : BridgePreferences {
             private val _config = MutableStateFlow(BridgeConfig())
             override val config: StateFlow<BridgeConfig> = _config.asStateFlow()
-            override fun save(enabled: Boolean, serverUrl: String, ingestToken: String) = Unit
+            override fun save(enabled: Boolean, serverUrl: String, ingestToken: String): Boolean = true
         }
 
         private val NoOpBridgeApiClient = object : BridgeApiClient {
@@ -275,6 +303,7 @@ class MainViewModel(
         private val bridgePreferences: BridgePreferences,
         private val bridgeApiClient: BridgeApiClient,
         private val onRetryBridge: () -> Unit,
+        private val onCancelBridge: () -> Unit,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -285,6 +314,7 @@ class MainViewModel(
                 bridgePreferences = bridgePreferences,
                 bridgeApiClient = bridgeApiClient,
                 onRetryBridge = onRetryBridge,
+                onCancelBridge = onCancelBridge,
             ) as T
         }
     }

@@ -49,6 +49,41 @@ class BridgePreferencesTest {
         assertFalse(prefs.config.value.enabled)
         assertEquals("", prefs.config.value.ingestToken)
         assertFalse(prefs.config.value.isConfigured)
+        assertTrue(failingCipherDeletedKey)
+    }
+
+    @Test
+    fun `BridgeConfig toString redacts non-empty ingestToken`() {
+        val cfg = BridgeConfig(enabled = true, serverUrl = "https://nibs.example.com", ingestToken = "super-secret")
+        assertFalse(cfg.toString().contains("super-secret"))
+        assertTrue(cfg.toString().contains("[REDACTED]"))
+    }
+
+    @Test
+    fun `save fails cleanly without partial writes when cipher encryption returns null`() {
+        val store = InMemoryKeyValueStore()
+        val prefs = DefaultBridgePreferences(store, FailingCipher())
+
+        val saved = prefs.save(
+            enabled = true,
+            serverUrl = "https://nibs.example.com",
+            ingestToken = "secret",
+        )
+
+        assertFalse(saved)
+        assertFalse(prefs.config.value.enabled)
+        assertEquals("", prefs.config.value.serverUrl)
+        assertEquals(null, store.getString("server_url"))
+    }
+
+    private var failingCipherDeletedKey = false
+
+    private inner class FailingCipher : SecretCipher {
+        override fun encrypt(plaintext: String): String? = null
+        override fun decrypt(ciphertext: String): String? = null
+        override fun deleteKey() {
+            failingCipherDeletedKey = true
+        }
     }
 }
 
@@ -65,14 +100,18 @@ private class InMemoryKeyValueStore : KeyValueStore {
     override fun remove(key: String) {
         map.remove(key)
     }
+    override fun saveBatch(enabled: Boolean, serverUrl: String, encryptedToken: String?) {
+        map["enabled"] = enabled
+        map["server_url"] = serverUrl
+        if (encryptedToken == null) {
+            map.remove("ingest_token_enc")
+        } else {
+            map["ingest_token_enc"] = encryptedToken
+        }
+    }
 }
 
 private class FakeCipher : SecretCipher {
     override fun encrypt(plaintext: String): String = "enc:$plaintext"
     override fun decrypt(ciphertext: String): String? = ciphertext.removePrefix("enc:")
-}
-
-private class FailingCipher : SecretCipher {
-    override fun encrypt(plaintext: String): String = ""
-    override fun decrypt(ciphertext: String): String? = null
 }

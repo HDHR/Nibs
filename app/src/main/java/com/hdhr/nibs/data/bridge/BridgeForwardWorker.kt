@@ -17,7 +17,8 @@ class BridgeForwardWorker(
             preferences = app.bridgePreferences,
             apiClient = app.bridgeApiClient,
         )
-        return when (drainer.drain()) {
+        val includeRejected = inputData.getBoolean(BridgeSyncScheduler.KEY_INCLUDE_REJECTED, false)
+        return when (drainer.drain(includeRejected = includeRejected)) {
             DrainOutcome.Done -> Result.success()
             DrainOutcome.RetryLater -> Result.retry()
         }

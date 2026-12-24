@@ -10,12 +10,20 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 interface SecretCipher {
-    fun encrypt(plaintext: String): String
+    fun encrypt(plaintext: String): String?
     fun decrypt(ciphertext: String): String?
+    fun deleteKey() = Unit
 }
 
 class KeystoreSecretCipher : SecretCipher {
-    override fun encrypt(plaintext: String): String {
+    override fun encrypt(plaintext: String): String? {
+        runCatching { return encryptOnce(plaintext) }
+        // Retry once after deleting a potentially invalidated or corrupted Keystore alias.
+        deleteKey()
+        return runCatching { encryptOnce(plaintext) }.getOrNull()
+    }
+
+    private fun encryptOnce(plaintext: String): String {
         val key = getOrCreateKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key)
@@ -36,6 +44,15 @@ class KeystoreSecretCipher : SecretCipher {
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         String(cipher.doFinal(encrypted), Charsets.UTF_8)
     }.getOrNull()
+
+    override fun deleteKey() {
+        runCatching {
+            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (ks.containsAlias(KEY_ALIAS)) {
+                ks.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
 
     private fun getExistingKey(): SecretKey? {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }

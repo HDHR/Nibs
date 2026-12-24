@@ -26,7 +26,8 @@ class MainActivity : ComponentActivity() {
             copyPreferences = app.copyPreferences,
             bridgePreferences = app.bridgePreferences,
             bridgeApiClient = app.bridgeApiClient,
-            onRetryBridge = { BridgeSyncScheduler.enqueue(app, replace = true) },
+            onRetryBridge = { BridgeSyncScheduler.enqueue(app, replace = true, includeRejected = true) },
+            onCancelBridge = { BridgeSyncScheduler.cancel(app) },
         )
     }
 
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
                     onSaveBridgeConfig = viewModel::saveBridgeConfig,
                     onTestBridgeConnection = viewModel::testBridgeConnection,
                     onRetryPendingForwards = viewModel::retryPendingForwards,
+                    onDismissFailedForwards = viewModel::dismissFailedForwards,
                     onClearUnmatchedLog = viewModel::clearUnmatchedLog,
                     onOpenNotificationSettings = {
                         NotificationAccessHelper.openNotificationListenerSettings(this@MainActivity)

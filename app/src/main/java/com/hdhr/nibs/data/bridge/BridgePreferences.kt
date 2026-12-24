@@ -12,6 +12,11 @@ data class BridgeConfig(
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && ingestToken.isNotBlank()
+
+    override fun toString(): String {
+        val redactedToken = if (ingestToken.isEmpty()) "" else "[REDACTED]"
+        return "BridgeConfig(enabled=$enabled, serverUrl=$serverUrl, ingestToken=$redactedToken)"
+    }
 }
 
 interface KeyValueStore {
@@ -20,11 +25,20 @@ interface KeyValueStore {
     fun putBoolean(key: String, value: Boolean)
     fun putString(key: String, value: String)
     fun remove(key: String)
+    fun saveBatch(enabled: Boolean, serverUrl: String, encryptedToken: String?) {
+        putBoolean("enabled", enabled)
+        putString("server_url", serverUrl)
+        if (encryptedToken == null) {
+            remove("ingest_token_enc")
+        } else {
+            putString("ingest_token_enc", encryptedToken)
+        }
+    }
 }
 
 interface BridgePreferences {
     val config: StateFlow<BridgeConfig>
-    fun save(enabled: Boolean, serverUrl: String, ingestToken: String)
+    fun save(enabled: Boolean, serverUrl: String, ingestToken: String): Boolean
 }
 
 class DefaultBridgePreferences(
@@ -35,21 +49,21 @@ class DefaultBridgePreferences(
     private val _config = MutableStateFlow(loadConfig())
     override val config: StateFlow<BridgeConfig> = _config.asStateFlow()
 
-    override fun save(enabled: Boolean, serverUrl: String, ingestToken: String) {
+    override fun save(enabled: Boolean, serverUrl: String, ingestToken: String): Boolean {
         val cleanUrl = serverUrl.trim().trimEnd('/')
         val cleanToken = ingestToken.trim()
-        store.putBoolean(KEY_ENABLED, enabled)
-        store.putString(KEY_SERVER_URL, cleanUrl)
-        if (cleanToken.isEmpty()) {
-            store.remove(KEY_INGEST_TOKEN_ENC)
+        val encryptedToken = if (cleanToken.isEmpty()) {
+            null
         } else {
-            store.putString(KEY_INGEST_TOKEN_ENC, cipher.encrypt(cleanToken))
+            cipher.encrypt(cleanToken) ?: return false
         }
+        store.saveBatch(enabled = enabled, serverUrl = cleanUrl, encryptedToken = encryptedToken)
         _config.value = BridgeConfig(
             enabled = enabled,
             serverUrl = cleanUrl,
             ingestToken = cleanToken,
         )
+        return true
     }
 
     private fun loadConfig(): BridgeConfig {
@@ -61,9 +75,9 @@ class DefaultBridgePreferences(
         }
         val decrypted = cipher.decrypt(encrypted)
         if (decrypted.isNullOrEmpty()) {
-            // Corrupt or invalidated Keystore entry: safely disable forwarding without crashing launch.
-            store.putBoolean(KEY_ENABLED, false)
-            store.remove(KEY_INGEST_TOKEN_ENC)
+            // Corrupt or invalidated Keystore entry: remove stale alias and disable forwarding atomically.
+            cipher.deleteKey()
+            store.saveBatch(enabled = false, serverUrl = serverUrl, encryptedToken = null)
             return BridgeConfig(enabled = false, serverUrl = serverUrl, ingestToken = "")
         }
         return BridgeConfig(
@@ -93,6 +107,17 @@ class DefaultBridgePreferences(
                 }
                 override fun remove(key: String) {
                     prefs.edit().remove(key).apply()
+                }
+                override fun saveBatch(enabled: Boolean, serverUrl: String, encryptedToken: String?) {
+                    prefs.edit().apply {
+                        putBoolean(KEY_ENABLED, enabled)
+                        putString(KEY_SERVER_URL, serverUrl)
+                        if (encryptedToken == null) {
+                            remove(KEY_INGEST_TOKEN_ENC)
+                        } else {
+                            putString(KEY_INGEST_TOKEN_ENC, encryptedToken)
+                        }
+                    }.apply()
                 }
             }
             return DefaultBridgePreferences(store, KeystoreSecretCipher())

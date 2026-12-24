@@ -91,6 +91,62 @@ pub fn format_total_html(items: &[TransactionRow]) -> String {
     )
 }
 
+pub fn format_total_html_chunks(items: &[TransactionRow], max_chars: usize) -> Vec<String> {
+    if items.is_empty() {
+        return vec!["No transactions selected.".to_string()];
+    }
+    let single = format_total_html(items);
+    if single.chars().count() <= max_chars {
+        return vec![single];
+    }
+
+    let total: i64 = items.iter().map(|r| r.amount_idr).fold(0i64, i64::saturating_add);
+    let total_line = format!("Total: {}", format_idr(total));
+    let header = format!(
+        "<b>{} selected · <code>{}</code></b>\n\n<pre>",
+        items.len(),
+        format_idr(total)
+    );
+    let cont_header = "<pre>";
+    let footer = "</pre>";
+
+    let mut chunks = Vec::new();
+    let mut current_prefix = header.as_str();
+    let mut body = String::new();
+
+    for item in items {
+        let mut line = escape_html(&item.merchant);
+        line.push_str(" - ");
+        line.push_str(&format_idr(item.amount_idr));
+        line.push('\n');
+
+        let candidate_len = current_prefix.chars().count()
+            + body.chars().count()
+            + line.chars().count()
+            + footer.chars().count();
+        if !body.is_empty() && candidate_len > max_chars {
+            chunks.push(format!("{current_prefix}{body}{footer}"));
+            current_prefix = cont_header;
+            body.clear();
+        }
+        body.push_str(&line);
+    }
+
+    let with_total_len = current_prefix.chars().count()
+        + body.chars().count()
+        + total_line.chars().count()
+        + footer.chars().count();
+    if !body.is_empty() && with_total_len > max_chars {
+        chunks.push(format!("{current_prefix}{body}{footer}"));
+        chunks.push(format!("{cont_header}{total_line}{footer}"));
+    } else {
+        body.push_str(&total_line);
+        chunks.push(format!("{current_prefix}{body}{footer}"));
+    }
+
+    chunks
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +230,39 @@ mod tests {
             format_recent_label("DANA", 499_599, true),
             "✅ DANA · Rp499.599"
         );
+    }
+
+    #[test]
+    fn formats_total_html_chunks_under_limit() {
+        let items: Vec<TransactionRow> = (1..=40)
+            .map(|i| TransactionRow {
+                id: i,
+                idempotency_key: format!("k{i}"),
+                merchant: format!("Merchant-{i:02}-{}", "X".repeat(160)),
+                amount_idr: 10_000,
+                posted_at_millis: i * 1000,
+                local_date: "2026-12-24".into(),
+                selected: true,
+                notified: true,
+                telegram_message_id: Some(i),
+            })
+            .collect();
+
+        let chunks = format_total_html_chunks(&items, 4096);
+        assert!(chunks.len() > 1, "expected multiple chunks, got {}", chunks.len());
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= 4096,
+                "chunk exceeded 4096 chars: {}",
+                chunk.chars().count()
+            );
+            assert!(chunk.contains("<pre>") && chunk.contains("</pre>"));
+        }
+        assert!(chunks[0].contains("40 selected"));
+        assert!(chunks.last().unwrap().contains("Total: Rp400.000"));
+        for i in 1..=40 {
+            let needle = format!("Merchant-{i:02}-");
+            assert!(chunks.iter().any(|c| c.contains(&needle)), "missing {needle}");
+        }
     }
 }

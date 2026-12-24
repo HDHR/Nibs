@@ -85,12 +85,23 @@ fun SettingsSheet(
     onSaveBridgeConfig: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
     onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
     onRetryPendingForwards: () -> Unit,
+    onDismissFailedForwards: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    // Hoisted above LazyColumn so scrolling through unmatched logs preserves unsaved edits.
+    // Intentionally plain remember (not rememberSaveable) so ingestToken stays out of savedInstanceState.
+    val savedConfig = uiState.bridgeConfig
+    var bridgeEnabled by remember(savedConfig) { mutableStateOf(savedConfig.enabled) }
+    var bridgeServerUrl by remember(savedConfig) { mutableStateOf(savedConfig.serverUrl) }
+    var bridgeIngestToken by remember(savedConfig) { mutableStateOf(savedConfig.ingestToken) }
+    var bridgeTokenVisible by remember { mutableStateOf(false) }
+    var bridgeTesting by remember { mutableStateOf(false) }
+    var bridgeValidationError by remember(savedConfig) { mutableStateOf<String?>(null) }
 
     val showInSheetMessage: (String) -> Unit = { message ->
         scope.launch {
@@ -240,21 +251,48 @@ fun SettingsSheet(
 
                 item(key = "telegram_bridge") {
                     TelegramBridgeCard(
-                        savedConfig = uiState.bridgeConfig,
+                        savedConfig = savedConfig,
                         pendingForwards = uiState.pendingForwards,
-                        onSave = { enabled, url, token ->
-                            val error = onSaveBridgeConfig(enabled, url, token)
+                        enabled = bridgeEnabled,
+                        serverUrl = bridgeServerUrl,
+                        ingestToken = bridgeIngestToken,
+                        tokenVisible = bridgeTokenVisible,
+                        isTesting = bridgeTesting,
+                        validationError = bridgeValidationError,
+                        onEnabledChange = {
+                            bridgeEnabled = it
+                            bridgeValidationError = null
+                        },
+                        onServerUrlChange = {
+                            bridgeServerUrl = it
+                            bridgeValidationError = null
+                        },
+                        onIngestTokenChange = {
+                            bridgeIngestToken = it
+                            bridgeValidationError = null
+                        },
+                        onToggleTokenVisible = { bridgeTokenVisible = !bridgeTokenVisible },
+                        onSave = {
+                            val error = onSaveBridgeConfig(
+                                bridgeEnabled,
+                                bridgeServerUrl,
+                                bridgeIngestToken,
+                            )
+                            bridgeValidationError = error
                             if (error == null) {
                                 showInSheetMessage(
-                                    if (enabled) "Telegram bridge enabled" else "Telegram bridge disabled",
+                                    if (bridgeEnabled) "Telegram bridge saved" else "Telegram bridge disabled",
                                 )
                             }
-                            error
                         },
-                        onTest = { url, token, onDone ->
+                        onTest = {
+                            bridgeTesting = true
                             scope.launch {
                                 try {
-                                    val result = onTestBridgeConnection(url, token)
+                                    val result = onTestBridgeConnection(
+                                        bridgeServerUrl,
+                                        bridgeIngestToken,
+                                    )
                                     showInSheetMessage(
                                         result.fold(
                                             onSuccess = { it },
@@ -262,17 +300,21 @@ fun SettingsSheet(
                                         ),
                                     )
                                 } finally {
-                                    onDone()
+                                    bridgeTesting = false
                                 }
                             }
                         },
                         onRetry = {
-                            if (uiState.bridgeConfig.enabled && uiState.bridgeConfig.isConfigured) {
+                            if (savedConfig.enabled && savedConfig.isConfigured) {
                                 onRetryPendingForwards()
                                 showInSheetMessage("Retry queued")
                             } else {
                                 showInSheetMessage("Enable and save the bridge first")
                             }
+                        },
+                        onDismissFailed = {
+                            onDismissFailedForwards()
+                            showInSheetMessage("Dismissed failed items")
                         },
                     )
                 }
@@ -406,19 +448,26 @@ private fun UnmatchedLogRow(
 private fun TelegramBridgeCard(
     savedConfig: BridgeConfig,
     pendingForwards: List<PendingForwardEntity>,
-    onSave: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
-    onTest: (serverUrl: String, ingestToken: String, onDone: () -> Unit) -> Unit,
+    enabled: Boolean,
+    serverUrl: String,
+    ingestToken: String,
+    tokenVisible: Boolean,
+    isTesting: Boolean,
+    validationError: String?,
+    onEnabledChange: (Boolean) -> Unit,
+    onServerUrlChange: (String) -> Unit,
+    onIngestTokenChange: (String) -> Unit,
+    onToggleTokenVisible: () -> Unit,
+    onSave: () -> Unit,
+    onTest: () -> Unit,
     onRetry: () -> Unit,
+    onDismissFailed: () -> Unit,
 ) {
-    var enabled by remember(savedConfig) { mutableStateOf(savedConfig.enabled) }
-    var serverUrl by remember(savedConfig) { mutableStateOf(savedConfig.serverUrl) }
-    var ingestToken by remember(savedConfig) { mutableStateOf(savedConfig.ingestToken) }
-    var tokenVisible by remember { mutableStateOf(false) }
-    var isTesting by remember { mutableStateOf(false) }
-    var validationError by remember(savedConfig) { mutableStateOf<String?>(null) }
-
     val failedRows = pendingForwards.filter { !it.lastError.isNullOrBlank() }
     val statusText = when {
+        pendingForwards.isNotEmpty() && failedRows.isNotEmpty() && failedRows.size < pendingForwards.size -> {
+            "${pendingForwards.size} pending (${failedRows.size} failed): ${failedRows.first().lastError}"
+        }
         pendingForwards.isNotEmpty() && failedRows.isNotEmpty() -> {
             "${failedRows.size} failed: ${failedRows.first().lastError}"
         }
@@ -461,32 +510,26 @@ private fun TelegramBridgeCard(
                 }
                 Switch(
                     checked = enabled,
-                    onCheckedChange = {
-                        enabled = it
-                        validationError = null
-                    },
+                    onCheckedChange = onEnabledChange,
                 )
             }
 
             OutlinedTextField(
                 value = serverUrl,
-                onValueChange = {
-                    serverUrl = it
-                    validationError = null
-                },
+                onValueChange = onServerUrlChange,
                 label = { Text("Server URL (HTTPS)") },
                 placeholder = { Text("https://nibs.example.com") },
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Uri,
+                    autoCorrectEnabled = false,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             )
 
             OutlinedTextField(
                 value = ingestToken,
-                onValueChange = {
-                    ingestToken = it
-                    validationError = null
-                },
+                onValueChange = onIngestTokenChange,
                 label = { Text("Ingest token") },
                 singleLine = true,
                 visualTransformation = if (tokenVisible) {
@@ -494,9 +537,12 @@ private fun TelegramBridgeCard(
                 } else {
                     PasswordVisualTransformation()
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                ),
                 trailingIcon = {
-                    IconButton(onClick = { tokenVisible = !tokenVisible }) {
+                    IconButton(onClick = onToggleTokenVisible) {
                         Icon(
                             imageVector = if (tokenVisible) {
                                 Icons.Rounded.VisibilityOff
@@ -512,7 +558,7 @@ private fun TelegramBridgeCard(
 
             if (validationError != null) {
                 Text(
-                    text = validationError!!,
+                    text = validationError,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -523,19 +569,14 @@ private fun TelegramBridgeCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
-                    onClick = {
-                        validationError = onSave(enabled, serverUrl, ingestToken)
-                    },
+                    onClick = onSave,
                     modifier = Modifier.weight(1f),
                 ) {
                     Text("Save")
                 }
                 OutlinedButton(
                     enabled = !isTesting,
-                    onClick = {
-                        isTesting = true
-                        onTest(serverUrl, ingestToken) { isTesting = false }
-                    },
+                    onClick = onTest,
                     modifier = Modifier.weight(1f),
                 ) {
                     if (isTesting) {
@@ -563,6 +604,11 @@ private fun TelegramBridgeCard(
                     },
                     modifier = Modifier.weight(1f),
                 )
+                if (failedRows.isNotEmpty()) {
+                    TextButton(onClick = onDismissFailed) {
+                        Text("Dismiss")
+                    }
+                }
                 if (pendingForwards.isNotEmpty()) {
                     TextButton(onClick = onRetry) {
                         Icon(

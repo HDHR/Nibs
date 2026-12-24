@@ -1,16 +1,21 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono_tz::Tz;
 use tokio::sync::watch;
 
 use crate::db::{Store, TransactionRow};
-use crate::format::{format_alert_html, format_idr, format_recent_label, format_total_html};
+use crate::format::{
+    format_alert_html, format_idr, format_recent_label, format_total_html_chunks,
+};
 use crate::telegram::{
     CallbackQuery, InlineButton, InlineKeyboard, Message, TelegramClient, TelegramError, Update,
 };
 
 const DEFAULT_RECENT_LIMIT: usize = 10;
 const MAX_RECENT_LIMIT: usize = 25;
+const TELEGRAM_MAX_MESSAGE_CHARS: usize = 4096;
 const HELP_TEXT: &str = "<b>Nibs Bot</b>\n\n\
 • Tap <b>Include / Selected</b> on any alert to add or remove it.\n\
 • /recent [N] — toggle from the latest transactions (1–25, default 10)\n\
@@ -18,12 +23,26 @@ const HELP_TEXT: &str = "<b>Nibs Bot</b>\n\n\
 • /clear — clear current selection\n\
 • /help — show this guide";
 
+struct InFlightGuard {
+    set: Arc<Mutex<HashSet<i64>>>,
+    id: i64,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.set.lock() {
+            guard.remove(&self.id);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct BotHandler<C: TelegramClient> {
     store: Store,
     telegram: C,
     allowed_chat_id: i64,
     display_timezone: Tz,
+    in_flight_alerts: Arc<Mutex<HashSet<i64>>>,
 }
 
 impl<C: TelegramClient> BotHandler<C> {
@@ -38,6 +57,7 @@ impl<C: TelegramClient> BotHandler<C> {
             telegram,
             allowed_chat_id,
             display_timezone,
+            in_flight_alerts: Arc::new(Mutex::new(HashSet::new())),
         }
     }
 
@@ -108,6 +128,37 @@ impl<C: TelegramClient> BotHandler<C> {
             .await
     }
 
+    /// Sends a transaction alert at most once across concurrent ingest and retry tasks,
+    /// marking the row notified in SQLite before releasing the in-flight guard.
+    /// Returns `Ok(None)` if another task is already sending the alert.
+    pub async fn try_notify_transaction(
+        &self,
+        row: &TransactionRow,
+    ) -> Result<Option<i64>, TelegramError> {
+        {
+            let mut in_flight = self
+                .in_flight_alerts
+                .lock()
+                .map_err(|_| TelegramError("in-flight lock poisoned".to_string()))?;
+            if !in_flight.insert(row.id) {
+                return Ok(None);
+            }
+        }
+        let _guard = InFlightGuard {
+            set: Arc::clone(&self.in_flight_alerts),
+            id: row.id,
+        };
+        if self.store.is_notified(row.id).unwrap_or(false) {
+            return Ok(None);
+        }
+
+        let msg_id = self.send_transaction_alert(row).await?;
+        if let Err(err) = self.store.mark_notified(row.id, Some(msg_id)) {
+            eprintln!("nibs-server: failed to mark row {} notified: {err}", row.id);
+        }
+        Ok(Some(msg_id))
+    }
+
     pub async fn send_test_message(&self) -> Result<i64, TelegramError> {
         self.telegram
             .send_message(
@@ -127,16 +178,9 @@ impl<C: TelegramClient> BotHandler<C> {
             }
         };
         for row in pending {
-            match self.send_transaction_alert(&row).await {
-                Ok(msg_id) => {
-                    if let Err(err) = self.store.mark_notified(row.id, Some(msg_id)) {
-                        eprintln!("nibs-server: failed to mark row {} notified: {err}", row.id);
-                    }
-                }
-                Err(err) => {
-                    eprintln!("nibs-server: retry alert failed for row {}: {err}", row.id);
-                    break;
-                }
+            if let Err(err) = self.try_notify_transaction(&row).await {
+                eprintln!("nibs-server: retry alert failed for row {}: {err}", row.id);
+                break;
             }
         }
     }
@@ -162,7 +206,7 @@ impl<C: TelegramClient> BotHandler<C> {
         let should_write = match self.store.get_last_update_id() {
             Ok(Some(prev)) => next_id > prev,
             Ok(None) => true,
-            Err(_) => true,
+            Err(_) => false,
         };
         if should_write {
             if let Err(err) = self.store.set_last_update_id(next_id) {
@@ -251,23 +295,56 @@ impl<C: TelegramClient> BotHandler<C> {
             "Selection cleared".to_string()
         } else if data == "ref" {
             if let Ok(items) = self.store.list_selected() {
-                let html = format_total_html(&items);
-                let _ = self
-                    .telegram
-                    .edit_message_text(
-                        self.allowed_chat_id,
-                        msg.message_id,
-                        &html,
-                        Some(Self::total_keyboard()),
-                    )
-                    .await;
+                let chunks = format_total_html_chunks(&items, TELEGRAM_MAX_MESSAGE_CHARS);
+                let kb = if items.is_empty() {
+                    None
+                } else {
+                    Some(Self::total_keyboard())
+                };
+                if chunks.len() == 1 {
+                    if let Err(err) = self
+                        .telegram
+                        .edit_message_text(self.allowed_chat_id, msg.message_id, &chunks[0], kb)
+                        .await
+                    {
+                        eprintln!("nibs-server: ref edit failed: {err}");
+                    }
+                } else {
+                    for (idx, chunk) in chunks.iter().enumerate() {
+                        let chunk_kb = if idx + 1 == chunks.len() {
+                            kb.clone()
+                        } else {
+                            None
+                        };
+                        let res = if idx == 0 {
+                            self.telegram
+                                .edit_message_text(
+                                    self.allowed_chat_id,
+                                    msg.message_id,
+                                    chunk,
+                                    None,
+                                )
+                                .await
+                        } else {
+                            self.telegram
+                                .send_message(self.allowed_chat_id, chunk, chunk_kb)
+                                .await
+                                .map(|_| ())
+                        };
+                        if let Err(err) = res {
+                            eprintln!("nibs-server: ref chunk {idx} failed: {err}");
+                        }
+                    }
+                }
             }
             self.selection_toast()
         } else {
             return;
         };
 
-        let _ = self.telegram.answer_callback_query(&cb.id, &toast).await;
+        if let Err(err) = self.telegram.answer_callback_query(&cb.id, &toast).await {
+            eprintln!("nibs-server: answer_callback_query failed: {err}");
+        }
     }
 
     async fn handle_alert_toggle(&self, id_str: &str, message_id: i64) -> String {
@@ -276,14 +353,17 @@ impl<C: TelegramClient> BotHandler<C> {
         };
         match self.store.toggle_selected(id) {
             Ok(Some(updated)) => {
-                let _ = self
+                if let Err(err) = self
                     .telegram
                     .edit_message_reply_markup(
                         self.allowed_chat_id,
                         message_id,
                         Self::alert_keyboard(&updated),
                     )
-                    .await;
+                    .await
+                {
+                    eprintln!("nibs-server: alert toggle markup edit failed: {err}");
+                }
                 self.selection_toast()
             }
             Ok(None) => "Transaction not found".to_string(),
@@ -306,10 +386,13 @@ impl<C: TelegramClient> BotHandler<C> {
             Ok(Some(_)) => {
                 if let Ok(items) = self.store.list_recent(limit) {
                     let kb = self.recent_keyboard(&items, limit);
-                    let _ = self
+                    if let Err(err) = self
                         .telegram
                         .edit_message_reply_markup(self.allowed_chat_id, message_id, kb)
-                        .await;
+                        .await
+                    {
+                        eprintln!("nibs-server: recent toggle markup edit failed: {err}");
+                    }
                 }
                 self.selection_toast()
             }
@@ -324,18 +407,24 @@ impl<C: TelegramClient> BotHandler<C> {
             Err(_) => return,
         };
         if items.is_empty() {
-            let _ = self
+            if let Err(err) = self
                 .telegram
                 .send_message(self.allowed_chat_id, "No transactions recorded yet.", None)
-                .await;
+                .await
+            {
+                eprintln!("nibs-server: send_recent empty failed: {err}");
+            }
             return;
         }
         let kb = self.recent_keyboard(&items, limit);
         let text = format!("<b>Recent transactions ({})</b>\nTap to toggle selection:", items.len());
-        let _ = self
+        if let Err(err) = self
             .telegram
             .send_message(self.allowed_chat_id, &text, Some(kb))
-            .await;
+            .await
+        {
+            eprintln!("nibs-server: send_recent failed: {err}");
+        }
     }
 
     async fn send_total_message(&self) {
@@ -343,16 +432,26 @@ impl<C: TelegramClient> BotHandler<C> {
             Ok(rows) => rows,
             Err(_) => return,
         };
-        let html = format_total_html(&items);
+        let chunks = format_total_html_chunks(&items, TELEGRAM_MAX_MESSAGE_CHARS);
         let kb = if items.is_empty() {
             None
         } else {
             Some(Self::total_keyboard())
         };
-        let _ = self
-            .telegram
-            .send_message(self.allowed_chat_id, &html, kb)
-            .await;
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let chunk_kb = if idx + 1 == chunks.len() {
+                kb.clone()
+            } else {
+                None
+            };
+            if let Err(err) = self
+                .telegram
+                .send_message(self.allowed_chat_id, chunk, chunk_kb)
+                .await
+            {
+                eprintln!("nibs-server: send_total chunk {idx} failed: {err}");
+            }
+        }
     }
 
     fn selection_toast(&self) -> String {
@@ -696,6 +795,88 @@ mod tests {
 
         assert_eq!(store.list_unnotified(10).unwrap().len(), 1);
         handler.retry_unnotified().await;
+        assert!(store.list_unnotified(10).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn concurrent_notify_and_retry_sends_single_alert() {
+        let store = Store::open_in_memory().unwrap();
+        let row = seed_tx(&store, "k-race", "HoYoverse", 72_107, 1000);
+        let calls = Arc::new(Mutex::new(0usize));
+
+        #[derive(Clone)]
+        struct SlowTelegram {
+            calls: Arc<Mutex<usize>>,
+        }
+
+        #[async_trait::async_trait]
+        impl TelegramClient for SlowTelegram {
+            async fn get_updates(
+                &self,
+                _offset: Option<i64>,
+                _timeout_secs: u64,
+            ) -> Result<Vec<Update>, TelegramError> {
+                Ok(vec![])
+            }
+            async fn send_message(
+                &self,
+                _chat_id: i64,
+                _text: &str,
+                _reply_markup: Option<InlineKeyboard>,
+            ) -> Result<i64, TelegramError> {
+                *self.calls.lock().unwrap() += 1;
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                Ok(99)
+            }
+            async fn edit_message_text(
+                &self,
+                _chat_id: i64,
+                _message_id: i64,
+                _text: &str,
+                _reply_markup: Option<InlineKeyboard>,
+            ) -> Result<(), TelegramError> {
+                Ok(())
+            }
+            async fn edit_message_reply_markup(
+                &self,
+                _chat_id: i64,
+                _message_id: i64,
+                _reply_markup: InlineKeyboard,
+            ) -> Result<(), TelegramError> {
+                Ok(())
+            }
+            async fn answer_callback_query(
+                &self,
+                _callback_query_id: &str,
+                _text: &str,
+            ) -> Result<(), TelegramError> {
+                Ok(())
+            }
+        }
+
+        let handler = BotHandler::new(
+            store.clone(),
+            SlowTelegram {
+                calls: Arc::clone(&calls),
+            },
+            12345,
+            chrono_tz::Asia::Jakarta,
+        );
+        let h1 = handler.clone();
+        let h2 = handler.clone();
+        let r1 = row.clone();
+        let r2 = row.clone();
+
+        let (res1, res2) = tokio::join!(
+            h1.try_notify_transaction(&r1),
+            h2.try_notify_transaction(&r2),
+        );
+        let sent_count = [res1.unwrap(), res2.unwrap()]
+            .into_iter()
+            .filter(|v| v.is_some())
+            .count();
+        assert_eq!(sent_count, 1);
+        assert_eq!(*calls.lock().unwrap(), 1);
         assert!(store.list_unnotified(10).unwrap().is_empty());
     }
 }
