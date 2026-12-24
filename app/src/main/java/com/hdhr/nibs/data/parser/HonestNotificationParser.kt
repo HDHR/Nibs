@@ -11,7 +11,7 @@ object HonestNotificationParser {
     private val WHITESPACE_REGEX = Regex("""[\s\u00A0\u2007\u202F]+""")
     private val LEADING_NOISE_REGEX = Regex("""^[\u2705\uFE0F\u200D\u2611\u2713\u2714\s•·\-:]+""")
     private val SUCCESS_REGEX = Regex(
-        pattern = """^transaksi\s+rp\s*([0-9][0-9.,]*)\s+sukses\.?$""",
+        pattern = """^transaksi(?:\s+internasional)?\s+rp\s*([0-9][0-9.,]*)\s+sukses\.?$""",
         option = RegexOption.IGNORE_CASE,
     )
     private val VALID_WHOLE_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")

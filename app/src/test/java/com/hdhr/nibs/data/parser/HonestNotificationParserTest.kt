@@ -25,6 +25,15 @@ class HonestNotificationParserTest {
     }
 
     @Test
+    fun `parses HoYoverse international transaction notification`() {
+        val result = HonestNotificationParser.parse(
+            title = "✅ HoYoverse",
+            text = "Transaksi internasional Rp72.107 sukses.",
+        )
+        assertEquals(ParseResult.Matched(merchant = "HoYoverse", amountIdr = 72_107L), result)
+    }
+
+    @Test
     fun `normalizes variation selector, non-breaking space, and uppercase text`() {
         val result = HonestNotificationParser.parse(
             title = "✅\uFE0F  Tokopedia ",
@@ -56,6 +65,7 @@ class HonestNotificationParserTest {
     fun `rejects refund and cancellation wording containing success substring`() {
         assertTrue(HonestNotificationParser.parse("ShopeePay", "Pembatalan transaksi Rp50.000 sukses.") is ParseResult.Unmatched)
         assertTrue(HonestNotificationParser.parse("ShopeePay", "Refund transaksi Rp50.000 sukses.") is ParseResult.Unmatched)
+        assertTrue(HonestNotificationParser.parse("HoYoverse", "Refund transaksi internasional Rp72.107 sukses.") is ParseResult.Unmatched)
         assertTrue(HonestNotificationParser.parse("ShopeePay", "Transaksi Rp50.000 sukses dibatalkan.") is ParseResult.Unmatched)
     }
 
