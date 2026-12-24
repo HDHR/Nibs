@@ -45,7 +45,7 @@ nibs.yourdomain.com {
 ## 4. Connect Nibs Android (`v0.2.0+`)
 
 1. Open **Nibs → Settings → Telegram bridge**.
-2. Turn **Forward to VPS bot** on.
+2. Switch the **Telegram bridge** toggle on.
 3. Enter your HTTPS **Server URL** (e.g. `https://nibs.yourdomain.com`) and the exact `INGEST_TOKEN` from `.env`.
 4. Tap **Save**, then **Test** — you should receive `"Nibs bridge connected successfully."` on Telegram.
 

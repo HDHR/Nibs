@@ -155,10 +155,52 @@ jobs:
             echo "::error::Merged release manifest not found at $MANIFEST"
             exit 1
           fi
-          if grep -q "android.permission.INTERNET" "$MANIFEST"; then
-            echo "::error::Merged release manifest unexpectedly declares android.permission.INTERNET"
-            exit 1
-          fi
+          python3 - "$MANIFEST" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          manifest_path = sys.argv[1]
+          ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+          ALLOWED_PERMISSIONS = {
+              "android.permission.INTERNET",
+              "android.permission.ACCESS_NETWORK_STATE",
+              "android.permission.WAKE_LOCK",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "android.permission.FOREGROUND_SERVICE",
+              "com.hdhr.nibs.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
+          }
+
+          root = ET.parse(manifest_path).getroot()
+          app = root.find("application")
+          if app is None:
+              print("::error::Missing <application> element in merged release manifest")
+              sys.exit(1)
+
+          cleartext = app.attrib.get(f"{ANDROID_NS}usesCleartextTraffic")
+          if cleartext != "false":
+              print(f"::error::Expected android:usesCleartextTraffic=\"false\", got {cleartext!r}")
+              sys.exit(1)
+
+          allow_backup = app.attrib.get(f"{ANDROID_NS}allowBackup")
+          if allow_backup != "false":
+              print(f"::error::Expected android:allowBackup=\"false\", got {allow_backup!r}")
+              sys.exit(1)
+
+          found_perms = {
+              el.attrib.get(f"{ANDROID_NS}name", "")
+              for el in root.findall("uses-permission")
+          }
+          if not found_perms:
+              print("::error::No <uses-permission> elements found in merged release manifest")
+              sys.exit(1)
+
+          unexpected = sorted(found_perms - ALLOWED_PERMISSIONS)
+          if unexpected:
+              print(f"::error::Unexpected permission(s) in merged release manifest: {', '.join(unexpected)}")
+              sys.exit(1)
+
+          print("Verified manifest permissions:", ", ".join(sorted(found_perms)))
+          PY
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk "dist/$ASSET_NAME"
           ls -lh "dist/$ASSET_NAME"
