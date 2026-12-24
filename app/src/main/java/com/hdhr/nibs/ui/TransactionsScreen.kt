@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -226,7 +225,6 @@ fun TransactionsScreen(
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 SelectionBottomBar(
@@ -263,11 +261,7 @@ fun TransactionsScreen(
             onOpenNotificationSettings = onOpenNotificationSettings,
             onOpenBatterySettings = onOpenBatterySettings,
             onCopyFormatChanged = onCopyFormatChanged,
-            onClearUnmatchedLog = {
-                onClearUnmatchedLog()
-                showMessage("Unmatched log cleared")
-            },
-            onMessage = showMessage,
+            onClearUnmatchedLog = onClearUnmatchedLog,
         )
     }
 }
@@ -406,26 +400,33 @@ private fun SwipeableTransactionRow(
         state = dismissState,
         enableDismissFromStartToEnd = false,
         backgroundContent = {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.errorContainer)
-                    .padding(horizontal = 20.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Delete,
-                    contentDescription = "Delete transaction",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                )
+            val showDeleteBackground =
+                dismissState.dismissDirection == SwipeToDismissBoxValue.EndToStart ||
+                    dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+            if (showDeleteBackground) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "Delete transaction",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.fillMaxSize())
             }
         },
         content = {
             val containerColor = if (selected) {
                 MaterialTheme.colorScheme.primaryContainer
             } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.surfaceContainerHigh
             }
             Card(
                 shape = RoundedCornerShape(16.dp),

@@ -11,7 +11,7 @@ object HonestNotificationParser {
     private val WHITESPACE_REGEX = Regex("""[\s\u00A0\u2007\u202F]+""")
     private val LEADING_NOISE_REGEX = Regex("""^[\u2705\uFE0F\u200D\u2611\u2713\u2714\s•·\-:]+""")
     private val SUCCESS_REGEX = Regex(
-        pattern = """transaksi\s+rp\s*([0-9][0-9.,]*)\s+sukses\.?""",
+        pattern = """^transaksi\s+rp\s*([0-9][0-9.,]*)\s+sukses\.?$""",
         option = RegexOption.IGNORE_CASE,
     )
     private val VALID_WHOLE_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")
@@ -22,11 +22,11 @@ object HonestNotificationParser {
             return ParseResult.Unmatched("empty_text")
         }
 
-        val match = SUCCESS_REGEX.find(normalizedText)
+        val match = SUCCESS_REGEX.matchEntire(normalizedText)
             ?: return ParseResult.Unmatched("not_success_transaction")
 
-        val rawAmount = match.groupValues[1].trimEnd('.', ',')
         val matchedRawToken = match.groupValues[1]
+        val rawAmount = matchedRawToken.trimEnd('.', ',')
         // Reject comma decimals such as "10.000,50" or malformed dot groupings such as "1.23" or ".."
         if (',' in matchedRawToken || !VALID_WHOLE_IDR_REGEX.matches(rawAmount)) {
             return ParseResult.Unmatched("invalid_amount_format")
@@ -50,6 +50,6 @@ object HonestNotificationParser {
         )
     }
 
-    private fun normalizeSpaces(value: String): String =
+    fun normalizeSpaces(value: String): String =
         value.replace(WHITESPACE_REGEX, " ").trim()
 }

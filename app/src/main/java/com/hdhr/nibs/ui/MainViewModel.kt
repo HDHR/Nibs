@@ -39,9 +39,6 @@ class MainViewModel(
     ) { transactions, rawSelected, copyFormat, isEnabled, unmatched ->
         val activeIds = transactions.mapTo(mutableSetOf()) { it.id }
         val validSelected = rawSelected.intersect(activeIds)
-        if (validSelected.size != rawSelected.size) {
-            selectedIds.value = validSelected
-        }
 
         val today = todayProvider()
         val sections = transactions
@@ -144,11 +141,12 @@ class MainViewModel(
         if (cleanMerchant.isEmpty()) {
             return "Enter a merchant name."
         }
-        val normalized = amountInput.trim().replace(".", "").replace(",", "").replace(" ", "")
-        if (normalized.isEmpty() || !normalized.all { it.isDigit() }) {
-            return "Enter a valid amount in Rupiah."
+        val trimmedAmount = amountInput.trim()
+        if (!VALID_MANUAL_IDR_REGEX.matches(trimmedAmount)) {
+            return "Enter a whole Rupiah amount (e.g. 150000 or 150.000)."
         }
-        val amountIdr = normalized.toLongOrNull()
+        val digitsOnly = trimmedAmount.replace(".", "")
+        val amountIdr = digitsOnly.toLongOrNull()
             ?: return "Amount is too large."
         if (amountIdr <= 0L) {
             return "Amount must be greater than Rp0."
@@ -166,6 +164,10 @@ class MainViewModel(
             )
         }
         return null
+    }
+
+    companion object {
+        private val VALID_MANUAL_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")
     }
 
     fun setCopyFormat(format: CopyFormat) {

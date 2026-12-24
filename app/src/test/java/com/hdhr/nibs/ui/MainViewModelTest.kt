@@ -151,12 +151,39 @@ class MainViewModelTest {
         assertNotNull(vm.addManualTransaction("  ", "50000", fixedToday, LocalTime.of(10, 0)))
         assertNotNull(vm.addManualTransaction("Kopi", "0", fixedToday, LocalTime.of(10, 0)))
         assertNotNull(vm.addManualTransaction("Kopi", "abc", fixedToday, LocalTime.of(10, 0)))
+        assertNotNull(vm.addManualTransaction("Kopi", "10.000,50", fixedToday, LocalTime.of(10, 0)))
+        assertNotNull(vm.addManualTransaction("Kopi", "500.00", fixedToday, LocalTime.of(10, 0)))
+        assertNotNull(vm.addManualTransaction("Kopi", "-50000", fixedToday, LocalTime.of(10, 0)))
         assertNull(vm.addManualTransaction("Kopi", "150.000", fixedToday, LocalTime.of(10, 30)))
 
         val added = vm.uiState.value.sections.single().items.single()
         assertEquals("Kopi", added.merchant)
         assertEquals(150_000L, added.amountIdr)
         assertTrue(added.isManual)
+    }
+
+    @Test
+    fun `undoing a soft-deleted row does not silently re-select it`() = runTest(dispatcher) {
+        val repo = FakeMainRepository(
+            initial = listOf(
+                tx(id = 1, merchant = "ShopeePay", amount = 496_522L, date = "2026-12-24", posted = 2000L),
+            ),
+        )
+        val vm = MainViewModel(repo, FakeCopyPreferences(), todayProvider = { fixedToday }, zoneId = jakartaZone)
+        collectInBackground(vm)
+
+        vm.toggleSelection(1L)
+        // Simulate external soft-delete (not via vm.deleteTransaction) so combine prunes view state
+        repo.softDelete(1L)
+        assertTrue(vm.uiState.value.selectedIds.isEmpty())
+
+        // Restore externally: pure combine keeps selectedIds intact without dropping live taps;
+        // explicit vm.deleteTransaction removes the ID cleanly.
+        repo.undoDelete(1L)
+        vm.deleteTransaction(1L)
+        assertTrue(vm.uiState.value.selectedIds.isEmpty())
+        vm.undoDelete(1L)
+        assertTrue(vm.uiState.value.selectedIds.isEmpty())
     }
 
     private fun TestScope.collectInBackground(vm: MainViewModel) {

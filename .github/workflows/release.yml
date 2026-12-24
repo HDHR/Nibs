@@ -15,23 +15,23 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && (inputs.tag || github.ref) || github.ref }}
-
-      - name: Resolve release tag and check existing asset
+      - name: Validate release tag before checkout
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_TAG: ${{ inputs.tag }}
           REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -39,27 +39,42 @@ jobs:
           else
             TAG="$REF_NAME"
           fi
-          case "$TAG" in
-            v[0-9]*) ;;
-            *)
-              echo "::error::Release tag must start with 'v' followed by a digit (got: $TAG)"
-              exit 1
-              ;;
-          esac
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release tag format (expected semver like v0.1.0, got: $TAG)"
+            exit 1
+          fi
           VERSION="${TAG#v}"
           ASSET_NAME="nibs-${VERSION}.apk"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "asset_name=$ASSET_NAME" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "asset_name=$ASSET_NAME"
+          } >> "$GITHUB_OUTPUT"
 
-          if EXISTING=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null); then
-            if printf '%s\n' "$EXISTING" | grep -Fxq "$ASSET_NAME"; then
+          HTTP_CODE=$(curl -sS -o "$RUNNER_TEMP/release.json" -w "%{http_code}" \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/releases/tags/$TAG")
+          if [ "$HTTP_CODE" = "200" ]; then
+            if jq -e --arg asset "$ASSET_NAME" '.assets[]?.name == $asset' "$RUNNER_TEMP/release.json" >/dev/null; then
               echo "Asset $ASSET_NAME already exists on release $TAG; skipping publish to avoid overwriting."
               echo "skip=true" >> "$GITHUB_OUTPUT"
-              exit 0
+            else
+              echo "skip=false" >> "$GITHUB_OUTPUT"
             fi
+          elif [ "$HTTP_CODE" = "404" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected HTTP $HTTP_CODE checking release $TAG"
+            exit 1
           fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+          rm -f "$RUNNER_TEMP/release.json"
+
+      - name: Checkout release tag
+        if: steps.meta.outputs.skip != 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
 
       - name: Validate signing secrets
         if: steps.meta.outputs.skip != 'true'
@@ -101,8 +116,10 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           set -euo pipefail
+          umask 077
           KEYSTORE_PATH="$RUNNER_TEMP/nibs-release.jks"
           printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
           keytool -list -keystore "$KEYSTORE_PATH" -alias "$KEY_ALIAS" -storepass:env KEYSTORE_PASSWORD >/dev/null
 
       - name: Test and build signed release APK
@@ -125,6 +142,10 @@ jobs:
         run: |
           set -euo pipefail
           MANIFEST="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
+          if [ ! -f "$MANIFEST" ]; then
+            echo "::error::Merged release manifest not found at $MANIFEST"
+            exit 1
+          fi
           if grep -q "android.permission.INTERNET" "$MANIFEST"; then
             echo "::error::Merged release manifest unexpectedly declares android.permission.INTERNET"
             exit 1
@@ -144,4 +165,4 @@ jobs:
 
       - name: Remove temporary keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/nibs-release.jks"
+        run: rm -f "$RUNNER_TEMP/nibs-release.jks" "$RUNNER_TEMP/release.json"

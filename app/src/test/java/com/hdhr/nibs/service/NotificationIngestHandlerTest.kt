@@ -140,6 +140,86 @@ class NotificationIngestHandlerTest {
     }
 
     @Test
+    fun `falls back to bigText when text contains only Unicode non-breaking spaces`() = runTest {
+        val repo = RecordingRepository()
+        val handler = NotificationIngestHandler(repo)
+
+        handler.handle(
+            RawNotificationSnapshot(
+                packageName = NotificationIngestHandler.HONEST_PACKAGE,
+                key = "k3",
+                postTimeMillis = 6_000L,
+                isGroupSummary = false,
+                title = "✅ ShopeePay",
+                text = "\u00A0\u2007\u202F",
+                bigText = "Transaksi Rp250.000 sukses.",
+            ),
+        )
+
+        assertEquals(
+            listOf(SavedCall("ShopeePay", 250_000L, 6_000L, "k3", "Transaksi Rp250.000 sukses.")),
+            repo.saved,
+        )
+        assertTrue(repo.unmatched.isEmpty())
+    }
+
+    @Test
+    fun `falls back to bigText when truncated text fails to parse`() = runTest {
+        val repo = RecordingRepository()
+        val handler = NotificationIngestHandler(repo)
+
+        handler.handle(
+            RawNotificationSnapshot(
+                packageName = NotificationIngestHandler.HONEST_PACKAGE,
+                key = "k4",
+                postTimeMillis = 7_000L,
+                isGroupSummary = false,
+                title = "✅ DANA",
+                text = "Transaksi Rp250.000...",
+                bigText = "Transaksi Rp250.000 sukses.",
+            ),
+        )
+
+        assertEquals(
+            listOf(SavedCall("DANA", 250_000L, 7_000L, "k4", "Transaksi Rp250.000 sukses.")),
+            repo.saved,
+        )
+        assertTrue(repo.unmatched.isEmpty())
+    }
+
+    @Test
+    fun `handleBatch continues processing remaining items if one repository call throws`() = runTest {
+        val repo = RecordingRepository(failOnMerchant = "FailShop")
+        val handler = NotificationIngestHandler(repo)
+
+        handler.handleBatch(
+            listOf(
+                RawNotificationSnapshot(
+                    NotificationIngestHandler.HONEST_PACKAGE,
+                    "f1",
+                    1_000L,
+                    false,
+                    "✅ FailShop",
+                    "Transaksi Rp10.000 sukses.",
+                    null,
+                ),
+                RawNotificationSnapshot(
+                    NotificationIngestHandler.HONEST_PACKAGE,
+                    "k5",
+                    2_000L,
+                    false,
+                    "✅ DANA",
+                    "Transaksi Rp499.599 sukses.",
+                    null,
+                ),
+            ),
+        )
+
+        assertEquals(1, repo.saved.size)
+        assertEquals("DANA", repo.saved.single().merchant)
+    }
+
+    @Test
     fun `handleBatch processes all valid and unmatched Honest entries`() = runTest {
         val repo = RecordingRepository()
         val handler = NotificationIngestHandler(repo)
@@ -188,7 +268,9 @@ private data class UnmatchedCall(
     val reason: String,
 )
 
-private class RecordingRepository : TransactionRepository {
+private class RecordingRepository(
+    private val failOnMerchant: String? = null,
+) : TransactionRepository {
     val saved = mutableListOf<SavedCall>()
     val unmatched = mutableListOf<UnmatchedCall>()
 
@@ -203,6 +285,9 @@ private class RecordingRepository : TransactionRepository {
         rawText: String,
         zoneId: ZoneId,
     ): Boolean {
+        if (merchant == failOnMerchant) {
+            throw RuntimeException("simulated DB failure")
+        }
         saved += SavedCall(merchant, amountIdr, postTimeMillis, sourceKey, rawText)
         return true
     }

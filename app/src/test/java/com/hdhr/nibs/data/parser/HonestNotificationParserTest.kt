@@ -53,6 +53,13 @@ class HonestNotificationParserTest {
     }
 
     @Test
+    fun `rejects refund and cancellation wording containing success substring`() {
+        assertTrue(HonestNotificationParser.parse("ShopeePay", "Pembatalan transaksi Rp50.000 sukses.") is ParseResult.Unmatched)
+        assertTrue(HonestNotificationParser.parse("ShopeePay", "Refund transaksi Rp50.000 sukses.") is ParseResult.Unmatched)
+        assertTrue(HonestNotificationParser.parse("ShopeePay", "Transaksi Rp50.000 sukses dibatalkan.") is ParseResult.Unmatched)
+    }
+
+    @Test
     fun `rejects comma decimals, zero, and malformed dot groupings`() {
         assertTrue(HonestNotificationParser.parse("ShopeePay", "Transaksi Rp10.000,50 sukses.") is ParseResult.Unmatched)
         assertTrue(HonestNotificationParser.parse("ShopeePay", "Transaksi Rp0 sukses.") is ParseResult.Unmatched)

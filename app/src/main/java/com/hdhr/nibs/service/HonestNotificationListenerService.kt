@@ -4,6 +4,8 @@ import android.app.Notification
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.hdhr.nibs.NibsApplication
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,7 +14,10 @@ import kotlinx.coroutines.launch
 
 class HonestNotificationListenerService : NotificationListenerService() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = CoroutineExceptionHandler { _, _ ->
+        // Prevent transient SQLite/runtime errors from crashing the listener process.
+    }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
 
     private val ingestHandler: NotificationIngestHandler
         get() = (application as NibsApplication).ingestHandler
@@ -43,7 +48,13 @@ class HonestNotificationListenerService : NotificationListenerService() {
         }
         val snapshot = toSnapshot(sbn)
         serviceScope.launch {
-            ingestHandler.handle(snapshot)
+            try {
+                ingestHandler.handle(snapshot)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Swallow unexpected DB/runtime errors to keep the listener alive.
+            }
         }
     }
 
