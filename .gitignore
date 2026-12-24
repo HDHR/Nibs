@@ -10,3 +10,6 @@ local.properties
 *.aab
 .superpowers/
 .DS_Store
+server/target/
+server/.env
+
