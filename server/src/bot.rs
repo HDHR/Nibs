@@ -1,0 +1,701 @@
+use std::time::Duration;
+
+use chrono_tz::Tz;
+use tokio::sync::watch;
+
+use crate::db::{Store, TransactionRow};
+use crate::format::{format_alert_html, format_idr, format_recent_label, format_total_html};
+use crate::telegram::{
+    CallbackQuery, InlineButton, InlineKeyboard, Message, TelegramClient, TelegramError, Update,
+};
+
+const DEFAULT_RECENT_LIMIT: usize = 10;
+const MAX_RECENT_LIMIT: usize = 25;
+const HELP_TEXT: &str = "<b>Nibs Bot</b>\n\n\
+• Tap <b>Include / Selected</b> on any alert to add or remove it.\n\
+• /recent [N] — toggle from the latest transactions (1–25, default 10)\n\
+• /total or /sum — copy-ready breakdown and total\n\
+• /clear — clear current selection\n\
+• /help — show this guide";
+
+#[derive(Clone)]
+pub struct BotHandler<C: TelegramClient> {
+    store: Store,
+    telegram: C,
+    allowed_chat_id: i64,
+    display_timezone: Tz,
+}
+
+impl<C: TelegramClient> BotHandler<C> {
+    pub fn new(
+        store: Store,
+        telegram: C,
+        allowed_chat_id: i64,
+        display_timezone: Tz,
+    ) -> Self {
+        Self {
+            store,
+            telegram,
+            allowed_chat_id,
+            display_timezone,
+        }
+    }
+
+    pub fn alert_keyboard(row: &TransactionRow) -> InlineKeyboard {
+        let label = if row.selected {
+            "✅ Selected"
+        } else {
+            "⬜ Include"
+        };
+        vec![vec![InlineButton {
+            text: label.to_string(),
+            callback_data: format!("t:{}", row.id),
+        }]]
+    }
+
+    pub fn total_keyboard() -> InlineKeyboard {
+        vec![vec![
+            InlineButton {
+                text: "Clear".to_string(),
+                callback_data: "clear".to_string(),
+            },
+            InlineButton {
+                text: "Refresh".to_string(),
+                callback_data: "ref".to_string(),
+            },
+        ]]
+    }
+
+    fn recent_keyboard(&self, items: &[TransactionRow], limit: usize) -> InlineKeyboard {
+        let mut rows: InlineKeyboard = items
+            .iter()
+            .map(|item| {
+                vec![InlineButton {
+                    text: format_recent_label(&item.merchant, item.amount_idr, item.selected),
+                    callback_data: format!("r:{}:{limit}", item.id),
+                }]
+            })
+            .collect();
+
+        let (count, total) = self.store.selected_summary().unwrap_or((0, 0));
+        let total_label = if count == 0 {
+            "Total".to_string()
+        } else {
+            format!("Total ({})", format_idr(total))
+        };
+        rows.push(vec![
+            InlineButton {
+                text: total_label,
+                callback_data: "sum".to_string(),
+            },
+            InlineButton {
+                text: "Clear".to_string(),
+                callback_data: format!("rclear:{limit}"),
+            },
+        ]);
+        rows
+    }
+
+    pub async fn send_transaction_alert(&self, row: &TransactionRow) -> Result<i64, TelegramError> {
+        let html = format_alert_html(
+            &row.merchant,
+            row.amount_idr,
+            row.posted_at_millis,
+            self.display_timezone,
+        );
+        self.telegram
+            .send_message(self.allowed_chat_id, &html, Some(Self::alert_keyboard(row)))
+            .await
+    }
+
+    pub async fn send_test_message(&self) -> Result<i64, TelegramError> {
+        self.telegram
+            .send_message(
+                self.allowed_chat_id,
+                "Nibs bridge connected successfully.",
+                None,
+            )
+            .await
+    }
+
+    pub async fn retry_unnotified(&self) {
+        let pending = match self.store.list_unnotified(20) {
+            Ok(rows) => rows,
+            Err(err) => {
+                eprintln!("nibs-server: failed to load unnotified rows: {err}");
+                return;
+            }
+        };
+        for row in pending {
+            match self.send_transaction_alert(&row).await {
+                Ok(msg_id) => {
+                    if let Err(err) = self.store.mark_notified(row.id, Some(msg_id)) {
+                        eprintln!("nibs-server: failed to mark row {} notified: {err}", row.id);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("nibs-server: retry alert failed for row {}: {err}", row.id);
+                    break;
+                }
+            }
+        }
+    }
+
+    pub async fn handle_update(&self, update: Update) {
+        if let Some(msg) = update.message {
+            if msg.chat.id == self.allowed_chat_id {
+                self.handle_message(msg).await;
+            }
+        } else if let Some(cb) = update.callback_query {
+            let authorized = cb
+                .message
+                .as_ref()
+                .map(|m| m.chat.id == self.allowed_chat_id)
+                .unwrap_or(false);
+            if authorized {
+                self.handle_callback(cb).await;
+            }
+        }
+
+        // Always advance update_id even for unauthorized updates so they never replay.
+        let next_id = update.update_id;
+        let should_write = match self.store.get_last_update_id() {
+            Ok(Some(prev)) => next_id > prev,
+            Ok(None) => true,
+            Err(_) => true,
+        };
+        if should_write {
+            if let Err(err) = self.store.set_last_update_id(next_id) {
+                eprintln!("nibs-server: failed to save last_update_id: {err}");
+            }
+        }
+    }
+
+    async fn handle_message(&self, msg: Message) {
+        let Some(raw_text) = msg.text.as_deref() else {
+            return;
+        };
+        let mut parts = raw_text.trim().split_whitespace();
+        let Some(cmd_raw) = parts.next() else {
+            return;
+        };
+        // Strip optional "@botusername" suffix in commands.
+        let cmd = cmd_raw.split('@').next().unwrap_or(cmd_raw);
+
+        match cmd {
+            "/start" | "/help" => {
+                let _ = self
+                    .telegram
+                    .send_message(self.allowed_chat_id, HELP_TEXT, None)
+                    .await;
+            }
+            "/total" | "/sum" => {
+                self.send_total_message().await;
+            }
+            "/recent" => {
+                let limit = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(DEFAULT_RECENT_LIMIT)
+                    .clamp(1, MAX_RECENT_LIMIT);
+                self.send_recent_message(limit).await;
+            }
+            "/clear" => {
+                let _ = self.store.clear_selection();
+                let _ = self
+                    .telegram
+                    .send_message(self.allowed_chat_id, "Cleared selection.", None)
+                    .await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn handle_callback(&self, cb: CallbackQuery) {
+        let Some(msg) = cb.message else {
+            return;
+        };
+        let data = cb.data.as_deref().unwrap_or("");
+        let toast = if let Some(id_str) = data.strip_prefix("t:") {
+            self.handle_alert_toggle(id_str, msg.message_id).await
+        } else if let Some(rest) = data.strip_prefix("r:") {
+            self.handle_recent_toggle(rest, msg.message_id).await
+        } else if let Some(limit_str) = data.strip_prefix("rclear:") {
+            let _ = self.store.clear_selection();
+            let limit = limit_str
+                .parse::<usize>()
+                .unwrap_or(DEFAULT_RECENT_LIMIT)
+                .clamp(1, MAX_RECENT_LIMIT);
+            if let Ok(items) = self.store.list_recent(limit) {
+                let kb = self.recent_keyboard(&items, limit);
+                let _ = self
+                    .telegram
+                    .edit_message_reply_markup(self.allowed_chat_id, msg.message_id, kb)
+                    .await;
+            }
+            "Selection cleared".to_string()
+        } else if data == "sum" {
+            self.send_total_message().await;
+            self.selection_toast()
+        } else if data == "clear" {
+            let _ = self.store.clear_selection();
+            let _ = self
+                .telegram
+                .edit_message_text(
+                    self.allowed_chat_id,
+                    msg.message_id,
+                    "No transactions selected.",
+                    Some(Self::total_keyboard()),
+                )
+                .await;
+            "Selection cleared".to_string()
+        } else if data == "ref" {
+            if let Ok(items) = self.store.list_selected() {
+                let html = format_total_html(&items);
+                let _ = self
+                    .telegram
+                    .edit_message_text(
+                        self.allowed_chat_id,
+                        msg.message_id,
+                        &html,
+                        Some(Self::total_keyboard()),
+                    )
+                    .await;
+            }
+            self.selection_toast()
+        } else {
+            return;
+        };
+
+        let _ = self.telegram.answer_callback_query(&cb.id, &toast).await;
+    }
+
+    async fn handle_alert_toggle(&self, id_str: &str, message_id: i64) -> String {
+        let Ok(id) = id_str.parse::<i64>() else {
+            return "Invalid transaction".to_string();
+        };
+        match self.store.toggle_selected(id) {
+            Ok(Some(updated)) => {
+                let _ = self
+                    .telegram
+                    .edit_message_reply_markup(
+                        self.allowed_chat_id,
+                        message_id,
+                        Self::alert_keyboard(&updated),
+                    )
+                    .await;
+                self.selection_toast()
+            }
+            Ok(None) => "Transaction not found".to_string(),
+            Err(_) => "Could not update selection".to_string(),
+        }
+    }
+
+    async fn handle_recent_toggle(&self, rest: &str, message_id: i64) -> String {
+        let mut parts = rest.split(':');
+        let Some(id) = parts.next().and_then(|s| s.parse::<i64>().ok()) else {
+            return "Invalid transaction".to_string();
+        };
+        let limit = parts
+            .next()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(DEFAULT_RECENT_LIMIT)
+            .clamp(1, MAX_RECENT_LIMIT);
+
+        match self.store.toggle_selected(id) {
+            Ok(Some(_)) => {
+                if let Ok(items) = self.store.list_recent(limit) {
+                    let kb = self.recent_keyboard(&items, limit);
+                    let _ = self
+                        .telegram
+                        .edit_message_reply_markup(self.allowed_chat_id, message_id, kb)
+                        .await;
+                }
+                self.selection_toast()
+            }
+            Ok(None) => "Transaction not found".to_string(),
+            Err(_) => "Could not update selection".to_string(),
+        }
+    }
+
+    async fn send_recent_message(&self, limit: usize) {
+        let items = match self.store.list_recent(limit) {
+            Ok(rows) => rows,
+            Err(_) => return,
+        };
+        if items.is_empty() {
+            let _ = self
+                .telegram
+                .send_message(self.allowed_chat_id, "No transactions recorded yet.", None)
+                .await;
+            return;
+        }
+        let kb = self.recent_keyboard(&items, limit);
+        let text = format!("<b>Recent transactions ({})</b>\nTap to toggle selection:", items.len());
+        let _ = self
+            .telegram
+            .send_message(self.allowed_chat_id, &text, Some(kb))
+            .await;
+    }
+
+    async fn send_total_message(&self) {
+        let items = match self.store.list_selected() {
+            Ok(rows) => rows,
+            Err(_) => return,
+        };
+        let html = format_total_html(&items);
+        let kb = if items.is_empty() {
+            None
+        } else {
+            Some(Self::total_keyboard())
+        };
+        let _ = self
+            .telegram
+            .send_message(self.allowed_chat_id, &html, kb)
+            .await;
+    }
+
+    fn selection_toast(&self) -> String {
+        match self.store.selected_summary() {
+            Ok((0, _)) => "No items selected".to_string(),
+            Ok((count, total)) => format!("{count} selected · {}", format_idr(total)),
+            Err(_) => "Updated".to_string(),
+        }
+    }
+}
+
+pub async fn run_polling_loop<C: TelegramClient>(
+    handler: BotHandler<C>,
+    store: Store,
+    telegram: C,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        let offset = store.get_last_update_id().ok().flatten().map(|id| id + 1);
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            res = telegram.get_updates(offset, 25) => {
+                match res {
+                    Ok(updates) => {
+                        for update in updates {
+                            handler.handle_update(update).await;
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("nibs-server: polling error: {err}");
+                        tokio::select! {
+                            _ = shutdown.changed() => break,
+                            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub async fn run_retry_loop<C: TelegramClient>(
+    handler: BotHandler<C>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(30));
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    break;
+                }
+            }
+            _ = ticker.tick() => {
+                handler.retry_unnotified().await;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::NewTransaction;
+    use crate::telegram::Chat;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default, Clone)]
+    struct FakeTelegram {
+        sent: Arc<Mutex<Vec<(i64, String, Option<InlineKeyboard>)>>>,
+        edited_markup: Arc<Mutex<Vec<(i64, i64, InlineKeyboard)>>>,
+        edited_text: Arc<Mutex<Vec<(i64, i64, String, Option<InlineKeyboard>)>>>,
+        answers: Arc<Mutex<Vec<(String, String)>>>,
+        next_msg_id: Arc<Mutex<i64>>,
+    }
+
+    #[async_trait::async_trait]
+    impl TelegramClient for FakeTelegram {
+        async fn get_updates(
+            &self,
+            _offset: Option<i64>,
+            _timeout_secs: u64,
+        ) -> Result<Vec<Update>, TelegramError> {
+            Ok(vec![])
+        }
+
+        async fn send_message(
+            &self,
+            chat_id: i64,
+            html: &str,
+            keyboard: Option<InlineKeyboard>,
+        ) -> Result<i64, TelegramError> {
+            let mut id = self.next_msg_id.lock().unwrap();
+            *id += 1;
+            let msg_id = *id;
+            self.sent
+                .lock()
+                .unwrap()
+                .push((chat_id, html.to_string(), keyboard));
+            Ok(msg_id)
+        }
+
+        async fn edit_message_reply_markup(
+            &self,
+            chat_id: i64,
+            message_id: i64,
+            keyboard: InlineKeyboard,
+        ) -> Result<(), TelegramError> {
+            self.edited_markup
+                .lock()
+                .unwrap()
+                .push((chat_id, message_id, keyboard));
+            Ok(())
+        }
+
+        async fn edit_message_text(
+            &self,
+            chat_id: i64,
+            message_id: i64,
+            html: &str,
+            keyboard: Option<InlineKeyboard>,
+        ) -> Result<(), TelegramError> {
+            self.edited_text
+                .lock()
+                .unwrap()
+                .push((chat_id, message_id, html.to_string(), keyboard));
+            Ok(())
+        }
+
+        async fn answer_callback_query(
+            &self,
+            callback_id: &str,
+            text: &str,
+        ) -> Result<(), TelegramError> {
+            self.answers
+                .lock()
+                .unwrap()
+                .push((callback_id.to_string(), text.to_string()));
+            Ok(())
+        }
+    }
+
+    fn setup() -> (Store, FakeTelegram, BotHandler<FakeTelegram>) {
+        let store = Store::open_in_memory().unwrap();
+        let tg = FakeTelegram::default();
+        let handler = BotHandler::new(store.clone(), tg.clone(), 12345, chrono_tz::Asia::Jakarta);
+        (store, tg, handler)
+    }
+
+    fn seed_tx(store: &Store, key: &str, merchant: &str, amount: i64, ts: i64) -> TransactionRow {
+        match store
+            .insert_transaction(&NewTransaction {
+                idempotency_key: key.into(),
+                merchant: merchant.into(),
+                amount_idr: amount,
+                posted_at_millis: ts,
+                local_date: "2026-12-24".into(),
+            })
+            .unwrap()
+        {
+            crate::db::InsertOutcome::Inserted(row) => row,
+            crate::db::InsertOutcome::Duplicate(row) => row,
+        }
+    }
+
+    #[tokio::test]
+    async fn ignores_unauthorized_chat_and_advances_update_id() {
+        let (store, tg, handler) = setup();
+        seed_tx(&store, "k1", "ShopeePay", 496_522, 1000);
+
+        handler
+            .handle_update(Update {
+                update_id: 10,
+                message: Some(Message {
+                    message_id: 1,
+                    chat: Chat { id: 99999 },
+                    text: Some("/total".into()),
+                }),
+                callback_query: None,
+            })
+            .await;
+
+        handler
+            .handle_update(Update {
+                update_id: 11,
+                message: None,
+                callback_query: Some(CallbackQuery {
+                    id: "cb1".into(),
+                    message: Some(Message {
+                        message_id: 2,
+                        chat: Chat { id: 99999 },
+                        text: None,
+                    }),
+                    data: Some("t:1".into()),
+                }),
+            })
+            .await;
+
+        assert!(tg.sent.lock().unwrap().is_empty());
+        assert!(tg.edited_markup.lock().unwrap().is_empty());
+        assert!(tg.answers.lock().unwrap().is_empty());
+        assert_eq!(store.get_last_update_id().unwrap(), Some(11));
+        assert_eq!(store.selected_summary().unwrap(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn toggles_alert_button_and_answers_with_running_total() {
+        let (store, tg, handler) = setup();
+        let a = seed_tx(&store, "k1", "ShopeePay", 496_522, 2000);
+        let b = seed_tx(&store, "k2", "DANA", 499_599, 1000);
+
+        handler
+            .handle_update(Update {
+                update_id: 1,
+                message: None,
+                callback_query: Some(CallbackQuery {
+                    id: "cb1".into(),
+                    message: Some(Message {
+                        message_id: 55,
+                        chat: Chat { id: 12345 },
+                        text: None,
+                    }),
+                    data: Some(format!("t:{}", a.id)),
+                }),
+            })
+            .await;
+
+        assert_eq!(store.selected_summary().unwrap(), (1, 496_522));
+        assert_eq!(
+            tg.edited_markup.lock().unwrap()[0].2[0][0].text,
+            "✅ Selected"
+        );
+        assert!(tg.answers.lock().unwrap()[0].1.contains("Rp496.522"));
+
+        handler
+            .handle_update(Update {
+                update_id: 2,
+                message: None,
+                callback_query: Some(CallbackQuery {
+                    id: "cb2".into(),
+                    message: Some(Message {
+                        message_id: 56,
+                        chat: Chat { id: 12345 },
+                        text: None,
+                    }),
+                    data: Some(format!("t:{}", b.id)),
+                }),
+            })
+            .await;
+        assert_eq!(store.selected_summary().unwrap(), (2, 996_121));
+        assert!(tg.answers.lock().unwrap()[1].1.contains("Rp996.121"));
+    }
+
+    #[tokio::test]
+    async fn recent_clamps_limit_and_toggles_in_place() {
+        let (store, tg, handler) = setup();
+        for i in 1..=30 {
+            seed_tx(&store, &format!("k{i}"), &format!("M{i}"), 10_000, 1000 + i);
+        }
+
+        handler
+            .handle_update(Update {
+                update_id: 1,
+                message: Some(Message {
+                    message_id: 1,
+                    chat: Chat { id: 12345 },
+                    text: Some("/recent 50".into()),
+                }),
+                callback_query: None,
+            })
+            .await;
+
+        let sent = tg.sent.lock().unwrap();
+        let kb = sent[0].2.as_ref().unwrap();
+        assert_eq!(kb.len(), 26);
+        let first_cb = kb[0][0].callback_data.clone();
+        assert!(first_cb.starts_with("r:"));
+        drop(sent);
+
+        handler
+            .handle_update(Update {
+                update_id: 2,
+                message: None,
+                callback_query: Some(CallbackQuery {
+                    id: "cb_r".into(),
+                    message: Some(Message {
+                        message_id: 1,
+                        chat: Chat { id: 12345 },
+                        text: None,
+                    }),
+                    data: Some(first_cb),
+                }),
+            })
+            .await;
+
+        let edits = tg.edited_markup.lock().unwrap();
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].2[0][0].text.starts_with("✅ "));
+        assert!(edits[0].2.last().unwrap()[0].text.contains("Rp10.000"));
+    }
+
+    #[tokio::test]
+    async fn handles_total_sum_clear_and_retry_unnotified() {
+        let (store, tg, handler) = setup();
+        let a = seed_tx(&store, "k1", "ShopeePay", 496_522, 1000);
+        store.toggle_selected(a.id).unwrap();
+
+        handler
+            .handle_update(Update {
+                update_id: 1,
+                message: Some(Message {
+                    message_id: 1,
+                    chat: Chat { id: 12345 },
+                    text: Some("/sum".into()),
+                }),
+                callback_query: None,
+            })
+            .await;
+        assert!(tg.sent.lock().unwrap()[0].1.contains("<pre>"));
+        assert!(tg.sent.lock().unwrap()[0].1.contains("Rp496.522"));
+
+        handler
+            .handle_update(Update {
+                update_id: 2,
+                message: Some(Message {
+                    message_id: 2,
+                    chat: Chat { id: 12345 },
+                    text: Some("/clear".into()),
+                }),
+                callback_query: None,
+            })
+            .await;
+        assert_eq!(store.selected_summary().unwrap(), (0, 0));
+
+        assert_eq!(store.list_unnotified(10).unwrap().len(), 1);
+        handler.retry_unnotified().await;
+        assert!(store.list_unnotified(10).unwrap().is_empty());
+    }
+}
