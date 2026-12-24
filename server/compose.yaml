@@ -1,9 +1,6 @@
 services:
   nibs-server:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: nibs-server:latest
+    image: ghcr.io/hdhr/nibs-server:latest
     container_name: nibs-server
     restart: unless-stopped
     env_file:

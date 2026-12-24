@@ -19,7 +19,8 @@ cp .env.example .env
 openssl rand -hex 32
 # Edit .env with TELEGRAM_BOT_TOKEN, ALLOWED_CHAT_ID, and INGEST_TOKEN
 chmod 600 .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 Check health:
@@ -65,5 +66,6 @@ Database file lives in the `nibs_data` Docker volume (`/data/nibs.db`). To updat
 
 ```bash
 git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
