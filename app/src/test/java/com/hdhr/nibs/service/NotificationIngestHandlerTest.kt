@@ -297,6 +297,7 @@ private class RecordingRepository(
         amountIdr: Long,
         postedAtMillis: Long,
         localDate: LocalDate,
+        forwardToBridge: Boolean,
     ): Long = 0L
 
     override suspend fun logUnmatchedNotification(

@@ -1,5 +1,7 @@
 package com.hdhr.nibs.data.repo
 
+import com.hdhr.nibs.data.db.PendingForwardDao
+import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.TransactionDao
 import com.hdhr.nibs.data.db.TransactionEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationDao
@@ -24,7 +26,6 @@ class TransactionRepositoryTest {
     @Test
     fun `saves captured notification with localDate in given ZoneId`() = runTest {
         val repo = createRepo()
-        // 2026-12-22T18:00:00Z is 2026-12-23T01:00:00+07:00 in Asia/Jakarta
         val postTime = Instant.parse("2026-12-22T18:00:00Z").toEpochMilli()
 
         val inserted = repo.saveCapturedNotification(
@@ -77,7 +78,6 @@ class TransactionRepositoryTest {
         repo.softDelete(id)
         assertTrue(repo.observeTransactions().first().isEmpty())
 
-        // Both exact repost and 60s window match must remain blocked by tombstone
         assertFalse(repo.saveCapturedNotification("DANA", 499_599L, t0, "k1", "raw", jakartaZone))
         assertFalse(repo.saveCapturedNotification("dana", 499_599L, t0 + 15_000L, "k2", "raw", jakartaZone))
 
@@ -113,6 +113,64 @@ class TransactionRepositoryTest {
 
         repo.clearUnmatchedLog()
         assertTrue(repo.observeUnmatched().first().isEmpty())
+    }
+
+    @Test
+    fun `enqueues outbox only when bridge enabled and notification is not duplicate`() = runTest {
+        var bridgeEnabled = false
+        var callbacks = 0
+        val pendingDao = FakePendingForwardDao()
+        val repo = DefaultTransactionRepository(
+            transactionDao = FakeTransactionDao(),
+            unmatchedDao = FakeUnmatchedNotificationDao(),
+            pendingForwardDao = pendingDao,
+            shouldEnqueueForward = { bridgeEnabled },
+            onForwardEnqueued = { callbacks++ },
+            idGenerator = { "uuid-1" },
+            clockMillis = { 999L },
+        )
+
+        assertTrue(repo.saveCapturedNotification("ShopeePay", 496_522L, 1_000_000L, "k1", "raw", jakartaZone))
+        assertTrue(repo.listPendingForwards().isEmpty())
+        assertEquals(0, callbacks)
+
+        bridgeEnabled = true
+        // Duplicate of k1 must NOT enqueue
+        assertFalse(repo.saveCapturedNotification("ShopeePay", 496_522L, 1_000_000L, "k1", "raw", jakartaZone))
+        assertTrue(repo.listPendingForwards().isEmpty())
+        assertEquals(0, callbacks)
+
+        assertTrue(repo.saveCapturedNotification("DANA", 499_599L, 2_000_000L, "k2", "raw", jakartaZone))
+        val queued = repo.listPendingForwards()
+        assertEquals(1, queued.size)
+        assertEquals("uuid-1", queued.single().idempotencyKey)
+        assertEquals("DANA", queued.single().merchant)
+        assertEquals(499_599L, queued.single().amountIdr)
+        assertEquals(1, callbacks)
+    }
+
+    @Test
+    fun `manual transaction enqueues only when forwardToBridge is true and bridge enabled`() = runTest {
+        val pendingDao = FakePendingForwardDao()
+        var callbacks = 0
+        val repo = DefaultTransactionRepository(
+            transactionDao = FakeTransactionDao(),
+            unmatchedDao = FakeUnmatchedNotificationDao(),
+            pendingForwardDao = pendingDao,
+            shouldEnqueueForward = { true },
+            onForwardEnqueued = { callbacks++ },
+            idGenerator = { "uuid-manual" },
+            clockMillis = { 123L },
+        )
+
+        repo.addManualTransaction("Kopi", 25_000L, 1_000L, LocalDate.of(2026, 12, 24), forwardToBridge = false)
+        assertTrue(repo.listPendingForwards().isEmpty())
+        assertEquals(0, callbacks)
+
+        repo.addManualTransaction("Teh", 15_000L, 2_000L, LocalDate.of(2026, 12, 24), forwardToBridge = true)
+        assertEquals(1, repo.listPendingForwards().size)
+        assertEquals("Teh", repo.listPendingForwards().single().merchant)
+        assertEquals(1, callbacks)
     }
 
     private fun createRepo(): DefaultTransactionRepository =
@@ -192,5 +250,29 @@ private class FakeUnmatchedNotificationDao : UnmatchedNotificationDao {
 
     override suspend fun clearAll() {
         rows.value = emptyList()
+    }
+}
+
+private class FakePendingForwardDao : PendingForwardDao {
+    private var nextId = 1L
+    private val rows = MutableStateFlow<List<PendingForwardEntity>>(emptyList())
+
+    override fun observePending(): Flow<List<PendingForwardEntity>> = rows
+    override suspend fun listPending(): List<PendingForwardEntity> = rows.value
+    override suspend fun insert(entity: PendingForwardEntity): Long {
+        if (rows.value.any { it.idempotencyKey == entity.idempotencyKey }) return -1L
+        val id = nextId++
+        rows.value = rows.value + entity.copy(id = id)
+        return id
+    }
+
+    override suspend fun deleteById(id: Long) {
+        rows.value = rows.value.filterNot { it.id == id }
+    }
+
+    override suspend fun recordFailure(id: Long, attempts: Int, error: String) {
+        rows.value = rows.value.map {
+            if (it.id == id) it.copy(attempts = attempts, lastError = error) else it
+        }
     }
 }

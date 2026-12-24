@@ -33,8 +33,8 @@ android {
         applicationId = "com.hdhr.nibs"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.2.0"
     }
 
     signingConfigs {
@@ -85,6 +85,10 @@ android {
     }
 }
 
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 gradle.taskGraph.whenReady {
     val releaseRequested = allTasks.any {
         it.name == "assembleRelease" || it.name == "bundleRelease" || it.name == "packageRelease"
@@ -116,6 +120,7 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)

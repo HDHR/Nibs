@@ -241,6 +241,7 @@ private class FakeMainRepository(
         amountIdr: Long,
         postedAtMillis: Long,
         localDate: LocalDate,
+        forwardToBridge: Boolean,
     ): Long {
         val id = nextId++
         rows.value = rows.value + TransactionEntity(
