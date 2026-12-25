@@ -6,9 +6,41 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyTextButton {
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineButton {
     pub text: String,
-    pub callback_data: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub callback_data: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_text: Option<CopyTextButton>,
+}
+
+impl InlineButton {
+    pub fn callback(text: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            callback_data: Some(data.into()),
+            copy_text: None,
+        }
+    }
+
+    pub fn copy_text(text: impl Into<String>, copy: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            callback_data: None,
+            copy_text: Some(CopyTextButton { text: copy.into() }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BotCommand {
+    pub command: String,
+    pub description: String,
 }
 
 pub type InlineKeyboard = Vec<Vec<InlineButton>>;
@@ -85,6 +117,10 @@ pub trait TelegramClient: Send + Sync {
         callback_id: &str,
         text: &str,
     ) -> Result<(), TelegramError>;
+
+    async fn set_my_commands(&self, _commands: &[BotCommand]) -> Result<(), TelegramError> {
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -266,5 +302,28 @@ impl TelegramClient for ReqwestTelegramClient {
         });
         let _: bool = self.post_json("answerCallbackQuery", payload).await?;
         Ok(())
+    }
+
+    async fn set_my_commands(&self, commands: &[BotCommand]) -> Result<(), TelegramError> {
+        let payload = json!({ "commands": commands });
+        let _: bool = self.post_json("setMyCommands", payload).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_button_serializes_only_selected_action() {
+        let cb = serde_json::to_value(InlineButton::callback("Clear", "clear")).unwrap();
+        assert_eq!(cb, json!({ "text": "Clear", "callback_data": "clear" }));
+
+        let copy = serde_json::to_value(InlineButton::copy_text("Copy total", "Rp996.121")).unwrap();
+        assert_eq!(
+            copy,
+            json!({ "text": "Copy total", "copy_text": { "text": "Rp996.121" } })
+        );
     }
 }

@@ -8,14 +8,17 @@ use tokio::sync::watch;
 use crate::db::{Store, TransactionRow};
 use crate::format::{
     format_alert_html, format_idr, format_recent_label, format_total_html_chunks,
+    format_total_plain,
 };
 use crate::telegram::{
-    CallbackQuery, InlineButton, InlineKeyboard, Message, TelegramClient, TelegramError, Update,
+    BotCommand, CallbackQuery, InlineButton, InlineKeyboard, Message, TelegramClient,
+    TelegramError, Update,
 };
 
 const DEFAULT_RECENT_LIMIT: usize = 10;
 const MAX_RECENT_LIMIT: usize = 25;
 const TELEGRAM_MAX_MESSAGE_CHARS: usize = 4096;
+const TELEGRAM_COPY_TEXT_MAX_UNITS: usize = 256;
 const HELP_TEXT: &str = "<b>Nibs Bot</b>\n\n\
 • Tap <b>Include / Selected</b> on any alert to add or remove it.\n\
 • /recent [N] — toggle from the latest transactions (1–25, default 10)\n\
@@ -61,39 +64,80 @@ impl<C: TelegramClient> BotHandler<C> {
         }
     }
 
+    pub fn default_commands() -> Vec<BotCommand> {
+        vec![
+            BotCommand {
+                command: "recent".to_string(),
+                description: "Pick from latest transactions".to_string(),
+            },
+            BotCommand {
+                command: "total".to_string(),
+                description: "Show selected total and breakdown".to_string(),
+            },
+            BotCommand {
+                command: "sum".to_string(),
+                description: "Alias for /total".to_string(),
+            },
+            BotCommand {
+                command: "clear".to_string(),
+                description: "Clear current selection".to_string(),
+            },
+            BotCommand {
+                command: "help".to_string(),
+                description: "Show command guide".to_string(),
+            },
+        ]
+    }
+
+    pub async fn register_commands(&self) {
+        if let Err(err) = self
+            .telegram
+            .set_my_commands(&Self::default_commands())
+            .await
+        {
+            eprintln!("nibs-server: failed to register bot commands: {err}");
+        }
+    }
+
     pub fn alert_keyboard(row: &TransactionRow) -> InlineKeyboard {
         let label = if row.selected {
             "✅ Selected"
         } else {
             "⬜ Include"
         };
-        vec![vec![InlineButton {
-            text: label.to_string(),
-            callback_data: format!("t:{}", row.id),
-        }]]
+        vec![vec![InlineButton::callback(label, format!("t:{}", row.id))]]
     }
 
-    pub fn total_keyboard() -> InlineKeyboard {
-        vec![vec![
-            InlineButton {
-                text: "Clear".to_string(),
-                callback_data: "clear".to_string(),
-            },
-            InlineButton {
-                text: "Refresh".to_string(),
-                callback_data: "ref".to_string(),
-            },
-        ]]
+    pub fn total_keyboard(items: &[TransactionRow]) -> InlineKeyboard {
+        let total: i64 = items
+            .iter()
+            .map(|r| r.amount_idr)
+            .fold(0i64, i64::saturating_add);
+        let total_text = format_idr(total);
+        let plain_breakdown = format_total_plain(items);
+
+        let mut copy_row = vec![InlineButton::copy_text("📋 Copy total", total_text)];
+        if plain_breakdown.encode_utf16().count() <= TELEGRAM_COPY_TEXT_MAX_UNITS {
+            copy_row.push(InlineButton::copy_text("📄 Copy list", plain_breakdown));
+        }
+
+        vec![
+            copy_row,
+            vec![
+                InlineButton::callback("Clear", "clear"),
+                InlineButton::callback("Refresh", "ref"),
+            ],
+        ]
     }
 
     fn recent_keyboard(&self, items: &[TransactionRow], limit: usize) -> InlineKeyboard {
         let mut rows: InlineKeyboard = items
             .iter()
             .map(|item| {
-                vec![InlineButton {
-                    text: format_recent_label(&item.merchant, item.amount_idr, item.selected),
-                    callback_data: format!("r:{}:{limit}", item.id),
-                }]
+                vec![InlineButton::callback(
+                    format_recent_label(&item.merchant, item.amount_idr, item.selected),
+                    format!("r:{}:{limit}", item.id),
+                )]
             })
             .collect();
 
@@ -104,14 +148,8 @@ impl<C: TelegramClient> BotHandler<C> {
             format!("Total ({})", format_idr(total))
         };
         rows.push(vec![
-            InlineButton {
-                text: total_label,
-                callback_data: "sum".to_string(),
-            },
-            InlineButton {
-                text: "Clear".to_string(),
-                callback_data: format!("rclear:{limit}"),
-            },
+            InlineButton::callback(total_label, "sum"),
+            InlineButton::callback("Clear", format!("rclear:{limit}")),
         ]);
         rows
     }
@@ -283,15 +321,18 @@ impl<C: TelegramClient> BotHandler<C> {
             self.selection_toast()
         } else if data == "clear" {
             let _ = self.store.clear_selection();
-            let _ = self
+            if let Err(err) = self
                 .telegram
                 .edit_message_text(
                     self.allowed_chat_id,
                     msg.message_id,
                     "No transactions selected.",
-                    Some(Self::total_keyboard()),
+                    None,
                 )
-                .await;
+                .await
+            {
+                eprintln!("nibs-server: clear edit failed: {err}");
+            }
             "Selection cleared".to_string()
         } else if data == "ref" {
             if let Ok(items) = self.store.list_selected() {
@@ -299,7 +340,7 @@ impl<C: TelegramClient> BotHandler<C> {
                 let kb = if items.is_empty() {
                     None
                 } else {
-                    Some(Self::total_keyboard())
+                    Some(Self::total_keyboard(&items))
                 };
                 if chunks.len() == 1 {
                     if let Err(err) = self
@@ -436,7 +477,7 @@ impl<C: TelegramClient> BotHandler<C> {
         let kb = if items.is_empty() {
             None
         } else {
-            Some(Self::total_keyboard())
+            Some(Self::total_keyboard(&items))
         };
         for (idx, chunk) in chunks.iter().enumerate() {
             let chunk_kb = if idx + 1 == chunks.len() {
@@ -532,6 +573,7 @@ mod tests {
         edited_markup: Arc<Mutex<Vec<(i64, i64, InlineKeyboard)>>>,
         edited_text: Arc<Mutex<Vec<(i64, i64, String, Option<InlineKeyboard>)>>>,
         answers: Arc<Mutex<Vec<(String, String)>>>,
+        commands: Arc<Mutex<Vec<BotCommand>>>,
         next_msg_id: Arc<Mutex<i64>>,
     }
 
@@ -597,6 +639,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((callback_id.to_string(), text.to_string()));
+            Ok(())
+        }
+
+        async fn set_my_commands(&self, commands: &[BotCommand]) -> Result<(), TelegramError> {
+            *self.commands.lock().unwrap() = commands.to_vec();
             Ok(())
         }
     }
@@ -734,7 +781,7 @@ mod tests {
         let sent = tg.sent.lock().unwrap();
         let kb = sent[0].2.as_ref().unwrap();
         assert_eq!(kb.len(), 26);
-        let first_cb = kb[0][0].callback_data.clone();
+        let first_cb = kb[0][0].callback_data.clone().unwrap();
         assert!(first_cb.starts_with("r:"));
         drop(sent);
 
@@ -777,8 +824,22 @@ mod tests {
                 callback_query: None,
             })
             .await;
-        assert!(tg.sent.lock().unwrap()[0].1.contains("<pre>"));
-        assert!(tg.sent.lock().unwrap()[0].1.contains("Rp496.522"));
+        {
+            let sent = tg.sent.lock().unwrap();
+            assert!(sent[0].1.contains("<pre>"));
+            assert!(sent[0].1.contains("Rp496.522"));
+            let kb = sent[0].2.as_ref().unwrap();
+            assert_eq!(
+                kb[0][0].copy_text.as_ref().unwrap().text,
+                "Rp496.522"
+            );
+            assert_eq!(
+                kb[0][1].copy_text.as_ref().unwrap().text,
+                "ShopeePay - Rp496.522\nTotal: Rp496.522"
+            );
+            assert_eq!(kb[1][0].callback_data.as_deref(), Some("clear"));
+            assert_eq!(kb[1][1].callback_data.as_deref(), Some("ref"));
+        }
 
         handler
             .handle_update(Update {
@@ -796,6 +857,41 @@ mod tests {
         assert_eq!(store.list_unnotified(10).unwrap().len(), 1);
         handler.retry_unnotified().await;
         assert!(store.list_unnotified(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn total_keyboard_omits_copy_list_when_over_256_units() {
+        let items: Vec<TransactionRow> = (1..=3)
+            .map(|i| TransactionRow {
+                id: i,
+                idempotency_key: format!("k{i}"),
+                merchant: "M".repeat(100),
+                amount_idr: 10_000,
+                posted_at_millis: i * 1000,
+                local_date: "2026-12-24".into(),
+                selected: true,
+                notified: true,
+                telegram_message_id: Some(i),
+            })
+            .collect();
+        let kb = BotHandler::<FakeTelegram>::total_keyboard(&items);
+        assert_eq!(kb[0].len(), 1);
+        assert_eq!(kb[0][0].copy_text.as_ref().unwrap().text, "Rp30.000");
+        assert_eq!(kb[1].len(), 2);
+    }
+
+    #[tokio::test]
+    async fn registers_expected_slash_commands() {
+        let (_store, tg, handler) = setup();
+        handler.register_commands().await;
+        let names: Vec<String> = tg
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.command.clone())
+            .collect();
+        assert_eq!(names, vec!["recent", "total", "sum", "clear", "help"]);
     }
 
     #[tokio::test]

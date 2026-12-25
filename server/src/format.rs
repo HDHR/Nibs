@@ -68,6 +68,20 @@ pub fn format_recent_label(merchant: &str, amount_idr: i64, selected: bool) -> S
     format!("{box_icon} {merchant} · {}", format_idr(amount_idr))
 }
 
+pub fn format_total_plain(items: &[TransactionRow]) -> String {
+    let total: i64 = items.iter().map(|r| r.amount_idr).fold(0i64, i64::saturating_add);
+    let mut breakdown = String::new();
+    for item in items {
+        breakdown.push_str(&item.merchant);
+        breakdown.push_str(" - ");
+        breakdown.push_str(&format_idr(item.amount_idr));
+        breakdown.push('\n');
+    }
+    breakdown.push_str("Total: ");
+    breakdown.push_str(&format_idr(total));
+    breakdown
+}
+
 pub fn format_total_html(items: &[TransactionRow]) -> String {
     if items.is_empty() {
         return "No transactions selected.".to_string();

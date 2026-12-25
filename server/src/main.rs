@@ -105,6 +105,10 @@ async fn main() {
     );
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let cmd_bot = bot.clone();
+    tokio::spawn(async move {
+        cmd_bot.register_commands().await;
+    });
     let poll_handle = tokio::spawn(run_polling_loop(
         bot.clone(),
         store.clone(),
