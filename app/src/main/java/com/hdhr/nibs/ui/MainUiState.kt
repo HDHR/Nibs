@@ -5,6 +5,8 @@ import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.TransactionEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
+import com.hdhr.nibs.data.update.ReleaseInfo
+import com.hdhr.nibs.data.update.UpdatePrefsState
 
 data class DateSection(
     val localDate: String,
@@ -23,4 +25,6 @@ data class MainUiState(
     val unmatchedNotifications: List<UnmatchedNotificationEntity> = emptyList(),
     val bridgeConfig: BridgeConfig = BridgeConfig(),
     val pendingForwards: List<PendingForwardEntity> = emptyList(),
+    val updatePrefs: UpdatePrefsState = UpdatePrefsState(),
+    val availableUpdate: ReleaseInfo? = null,
 )

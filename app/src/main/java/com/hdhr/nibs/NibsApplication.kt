@@ -12,6 +12,10 @@ import com.hdhr.nibs.data.prefs.CopyPreferences
 import com.hdhr.nibs.data.prefs.SharedPrefsCopyPreferences
 import com.hdhr.nibs.data.repo.DefaultTransactionRepository
 import com.hdhr.nibs.data.repo.TransactionRepository
+import com.hdhr.nibs.data.update.DefaultUpdatePreferences
+import com.hdhr.nibs.data.update.GitHubUpdateChecker
+import com.hdhr.nibs.data.update.UpdateChecker
+import com.hdhr.nibs.data.update.UpdatePreferences
 import com.hdhr.nibs.service.NotificationIngestHandler
 
 class NibsApplication : Application() {
@@ -23,6 +27,14 @@ class NibsApplication : Application() {
 
     val bridgeApiClient: BridgeApiClient by lazy {
         HttpBridgeApiClient()
+    }
+
+    val updatePreferences: UpdatePreferences by lazy {
+        DefaultUpdatePreferences.create(this)
+    }
+
+    val updateChecker: UpdateChecker by lazy {
+        GitHubUpdateChecker()
     }
 
     val repository: TransactionRepository by lazy {

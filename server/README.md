@@ -31,6 +31,8 @@ docker compose logs -f nibs-server
 curl http://127.0.0.1:8080/healthz
 ```
 
+*(If you change `BIND_ADDR` in `.env` to a custom port such as `0.0.0.0:2980`, update `ports:` in `compose.yaml` to match, e.g. `"127.0.0.1:2980:2980"`, and point your reverse proxy to that port.)*
+
 ## 3. Put HTTPS in front of `127.0.0.1:8080`
 
 Nibs Android enforces `https://` (`usesCleartextTraffic="false"`). Example **Caddyfile**:
@@ -54,9 +56,11 @@ nibs.yourdomain.com {
 
 ## Bot Commands (locked to `ALLOWED_CHAT_ID`)
 
+Commands are auto-registered in Telegram's `/` menu on server startup:
+
 - Tap **Include / Selected** directly on any incoming transaction alert.
 - `/recent [N]` — show latest `N` transactions (1–25, default 10) with inline toggle buttons and a running **Total** button.
-- `/total` or `/sum` — send a copy-ready `<pre>` breakdown and total of selected transactions.
+- `/total` or `/sum` — send a copy-ready `<pre>` breakdown and total with native **📋 Copy total** and **📄 Copy list** buttons (Copy list appears whenever the breakdown fits within Telegram's 256-character button limit).
 - `/clear` — clear the current selection.
 - `/help` — show command summary.
 

@@ -3,6 +3,7 @@ package com.hdhr.nibs.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.hdhr.nibs.BuildConfig
 import com.hdhr.nibs.data.bridge.BridgeApiClient
 import com.hdhr.nibs.data.bridge.BridgeConfig
 import com.hdhr.nibs.data.bridge.BridgePreferences
@@ -14,6 +15,11 @@ import com.hdhr.nibs.data.format.CopyFormat
 import com.hdhr.nibs.data.format.CopyLineItem
 import com.hdhr.nibs.data.prefs.CopyPreferences
 import com.hdhr.nibs.data.repo.TransactionRepository
+import com.hdhr.nibs.data.update.ReleaseInfo
+import com.hdhr.nibs.data.update.UpdateCheckResult
+import com.hdhr.nibs.data.update.UpdateChecker
+import com.hdhr.nibs.data.update.UpdatePreferences
+import com.hdhr.nibs.data.update.UpdatePrefsState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -32,6 +38,9 @@ class MainViewModel(
     private val copyPreferences: CopyPreferences,
     private val bridgePreferences: BridgePreferences = NoOpBridgePreferences,
     private val bridgeApiClient: BridgeApiClient = NoOpBridgeApiClient,
+    private val updatePreferences: UpdatePreferences = NoOpUpdatePreferences,
+    private val updateChecker: UpdateChecker = NoOpUpdateChecker,
+    private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val onRetryBridge: () -> Unit = {},
     private val onCancelBridge: () -> Unit = {},
     private val todayProvider: () -> LocalDate = { LocalDate.now() },
@@ -40,6 +49,8 @@ class MainViewModel(
 
     private val selectedIds = MutableStateFlow<Set<Long>>(emptySet())
     private val listenerEnabled = MutableStateFlow(false)
+    private val availableUpdate = MutableStateFlow<ReleaseInfo?>(null)
+    private var hasAutoCheckedUpdate = false
 
     private val coreState = combine(
         repository.observeTransactions(),
@@ -85,14 +96,22 @@ class MainViewModel(
         )
     }
 
+    private val updateState = combine(
+        updatePreferences.state,
+        availableUpdate,
+    ) { prefs, release -> prefs to release }
+
     val uiState: StateFlow<MainUiState> = combine(
         coreState,
         bridgePreferences.config,
         repository.observePendingForwards(),
-    ) { base, bridgeConfig, pendingForwards ->
+        updateState,
+    ) { base, bridgeConfig, pendingForwards, (updatePrefs, release) ->
         base.copy(
             bridgeConfig = bridgeConfig,
             pendingForwards = pendingForwards,
+            updatePrefs = updatePrefs,
+            availableUpdate = release,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -100,6 +119,7 @@ class MainViewModel(
         initialValue = MainUiState(
             copyFormat = copyPreferences.copyFormat.value,
             bridgeConfig = bridgePreferences.config.value,
+            updatePrefs = updatePreferences.state.value,
         ),
     )
 
@@ -269,6 +289,40 @@ class MainViewModel(
         }
     }
 
+    fun setUpdateCheckChoice(enabled: Boolean) {
+        updatePreferences.setChoice(enabled)
+        if (enabled) {
+            hasAutoCheckedUpdate = true
+            viewModelScope.launch {
+                checkForUpdatesNow()
+            }
+        } else {
+            availableUpdate.value = null
+        }
+    }
+
+    fun checkForUpdatesIfEnabled() {
+        if (hasAutoCheckedUpdate || !updatePreferences.state.value.enabled) return
+        hasAutoCheckedUpdate = true
+        viewModelScope.launch {
+            checkForUpdatesNow()
+        }
+    }
+
+    suspend fun checkForUpdatesNow(): UpdateCheckResult {
+        val result = updateChecker.checkForUpdate(currentVersionName)
+        if (result is UpdateCheckResult.UpdateAvailable) {
+            availableUpdate.value = result.release
+        } else if (result is UpdateCheckResult.UpToDate) {
+            availableUpdate.value = null
+        }
+        return result
+    }
+
+    fun dismissUpdateBanner() {
+        availableUpdate.value = null
+    }
+
     companion object {
         private const val MAX_MERCHANT_CODE_POINTS = 200
         private val VALID_MANUAL_IDR_REGEX = Regex("""^(?:\d{1,3}(?:\.\d{3})*|\d+)$""")
@@ -284,6 +338,19 @@ class MainViewModel(
                 SendResult.PermanentError("Bridge client not configured")
             override suspend fun sendTest(config: BridgeConfig): SendResult =
                 SendResult.PermanentError("Bridge client not configured")
+        }
+
+        private val NoOpUpdatePreferences = object : UpdatePreferences {
+            private val _state = MutableStateFlow(UpdatePrefsState(hasPromptedOnFirstLaunch = true, enabled = false))
+            override val state: StateFlow<UpdatePrefsState> = _state.asStateFlow()
+            override fun setChoice(enabled: Boolean) {
+                _state.value = UpdatePrefsState(hasPromptedOnFirstLaunch = true, enabled = enabled)
+            }
+        }
+
+        private val NoOpUpdateChecker = object : UpdateChecker {
+            override suspend fun checkForUpdate(currentVersion: String): UpdateCheckResult =
+                UpdateCheckResult.UpToDate(currentVersion)
         }
     }
 
@@ -302,6 +369,8 @@ class MainViewModel(
         private val copyPreferences: CopyPreferences,
         private val bridgePreferences: BridgePreferences,
         private val bridgeApiClient: BridgeApiClient,
+        private val updatePreferences: UpdatePreferences,
+        private val updateChecker: UpdateChecker,
         private val onRetryBridge: () -> Unit,
         private val onCancelBridge: () -> Unit,
     ) : ViewModelProvider.Factory {
@@ -313,6 +382,8 @@ class MainViewModel(
                 copyPreferences = copyPreferences,
                 bridgePreferences = bridgePreferences,
                 bridgeApiClient = bridgeApiClient,
+                updatePreferences = updatePreferences,
+                updateChecker = updateChecker,
                 onRetryBridge = onRetryBridge,
                 onCancelBridge = onCancelBridge,
             ) as T

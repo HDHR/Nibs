@@ -10,6 +10,11 @@ import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
 import com.hdhr.nibs.data.prefs.CopyPreferences
 import com.hdhr.nibs.data.repo.TransactionRepository
+import com.hdhr.nibs.data.update.ReleaseInfo
+import com.hdhr.nibs.data.update.UpdateCheckResult
+import com.hdhr.nibs.data.update.UpdateChecker
+import com.hdhr.nibs.data.update.UpdatePreferences
+import com.hdhr.nibs.data.update.UpdatePrefsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -339,6 +344,45 @@ class MainViewModelTest {
         assertEquals(listOf(waiting), vm.uiState.value.pendingForwards)
     }
 
+    @Test
+    fun `update check stays offline until opted in and checks only once on launch`() = runTest(dispatcher) {
+        val updatePrefs = FakeUpdatePreferences(UpdatePrefsState(hasPromptedOnFirstLaunch = false, enabled = false))
+        val release = ReleaseInfo("v0.3.0", "0.3.0", "https://github.com/HDHR/Nibs/releases/tag/v0.3.0")
+        val checker = FakeUpdateChecker(UpdateCheckResult.UpdateAvailable(release))
+        val vm = MainViewModel(
+            repository = FakeMainRepository(),
+            copyPreferences = FakeCopyPreferences(),
+            updatePreferences = updatePrefs,
+            updateChecker = checker,
+            currentVersionName = "0.2.0",
+            todayProvider = { fixedToday },
+            zoneId = jakartaZone,
+        )
+        collectInBackground(vm)
+
+        // Disabled by default -> zero network checks
+        vm.checkForUpdatesIfEnabled()
+        assertEquals(0, checker.calls)
+        assertNull(vm.uiState.value.availableUpdate)
+
+        // Declining marks prompted without checking
+        vm.setUpdateCheckChoice(false)
+        assertTrue(vm.uiState.value.updatePrefs.hasPromptedOnFirstLaunch)
+        assertEquals(0, checker.calls)
+
+        // Enabling triggers immediate check and populates banner
+        vm.setUpdateCheckChoice(true)
+        assertEquals(1, checker.calls)
+        assertEquals(release, vm.uiState.value.availableUpdate)
+
+        // Repeating checkForUpdatesIfEnabled on same instance does not re-fetch
+        vm.checkForUpdatesIfEnabled()
+        assertEquals(1, checker.calls)
+
+        vm.dismissUpdateBanner()
+        assertNull(vm.uiState.value.availableUpdate)
+    }
+
     private fun TestScope.collectInBackground(vm: MainViewModel) {
         backgroundScope.launch(dispatcher) { vm.uiState.collect {} }
     }
@@ -461,5 +505,25 @@ private class FakeMainRepository(
 
     override suspend fun deletePendingForward(id: Long) {
         pending.value = pending.value.filterNot { it.id == id }
+    }
+}
+
+private class FakeUpdatePreferences(
+    initial: UpdatePrefsState = UpdatePrefsState(),
+) : UpdatePreferences {
+    private val _state = MutableStateFlow(initial)
+    override val state: StateFlow<UpdatePrefsState> = _state.asStateFlow()
+    override fun setChoice(enabled: Boolean) {
+        _state.value = UpdatePrefsState(hasPromptedOnFirstLaunch = true, enabled = enabled)
+    }
+}
+
+private class FakeUpdateChecker(
+    private val result: UpdateCheckResult,
+) : UpdateChecker {
+    var calls = 0
+    override suspend fun checkForUpdate(currentVersion: String): UpdateCheckResult {
+        calls++
+        return result
     }
 }

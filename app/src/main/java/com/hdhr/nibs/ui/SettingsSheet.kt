@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -61,10 +62,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.hdhr.nibs.BuildConfig
 import com.hdhr.nibs.data.bridge.BridgeConfig
 import com.hdhr.nibs.data.db.PendingForwardEntity
 import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
+import com.hdhr.nibs.data.update.UpdateCheckResult
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -86,6 +89,9 @@ fun SettingsSheet(
     onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
     onRetryPendingForwards: () -> Unit,
     onDismissFailedForwards: () -> Unit,
+    onSetUpdateCheckChoice: (Boolean) -> Unit,
+    onCheckForUpdatesNow: suspend () -> UpdateCheckResult,
+    onOpenReleaseUrl: (String?) -> Unit,
     onClearUnmatchedLog: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -102,6 +108,7 @@ fun SettingsSheet(
     var bridgeTokenVisible by remember { mutableStateOf(false) }
     var bridgeTesting by remember { mutableStateOf(false) }
     var bridgeValidationError by remember(savedConfig) { mutableStateOf<String?>(null) }
+    var checkingUpdates by remember { mutableStateOf(false) }
 
     val showInSheetMessage: (String) -> Unit = { message ->
         scope.launch {
@@ -320,6 +327,46 @@ fun SettingsSheet(
                 }
 
                 item(key = "divider_3") {
+                    HorizontalDivider()
+                }
+
+                item(key = "app_updates") {
+                    AppUpdatesCard(
+                        autoCheckEnabled = uiState.updatePrefs.enabled,
+                        availableTag = uiState.availableUpdate?.tagName,
+                        availableUrl = uiState.availableUpdate?.htmlUrl,
+                        isChecking = checkingUpdates,
+                        onToggleAutoCheck = { enabled ->
+                            onSetUpdateCheckChoice(enabled)
+                            showInSheetMessage(
+                                if (enabled) "Update checks enabled" else "Update checks disabled",
+                            )
+                        },
+                        onCheckNow = {
+                            checkingUpdates = true
+                            scope.launch {
+                                try {
+                                    when (val result = onCheckForUpdatesNow()) {
+                                        is UpdateCheckResult.UpdateAvailable -> {
+                                            showInSheetMessage("Update available: ${result.release.tagName}")
+                                        }
+                                        is UpdateCheckResult.UpToDate -> {
+                                            showInSheetMessage("You're up to date (v${result.currentVersion})")
+                                        }
+                                        is UpdateCheckResult.Error -> {
+                                            showInSheetMessage(result.message)
+                                        }
+                                    }
+                                } finally {
+                                    checkingUpdates = false
+                                }
+                            }
+                        },
+                        onOpenRelease = onOpenReleaseUrl,
+                    )
+                }
+
+                item(key = "divider_4") {
                     HorizontalDivider()
                 }
 
@@ -629,6 +676,100 @@ private fun TelegramBridgeCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+}
+
+@Composable
+private fun AppUpdatesCard(
+    autoCheckEnabled: Boolean,
+    availableTag: String?,
+    availableUrl: String?,
+    isChecking: Boolean,
+    onToggleAutoCheck: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onOpenRelease: (String?) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "App updates",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (autoCheckEnabled) {
+                            "Checks GitHub Releases on launch · v${BuildConfig.VERSION_NAME}"
+                        } else {
+                            "Off — no GitHub requests · v${BuildConfig.VERSION_NAME}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = autoCheckEnabled,
+                    onCheckedChange = onToggleAutoCheck,
+                )
+            }
+
+            if (availableTag != null) {
+                Text(
+                    text = "New version available: $availableTag",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    enabled = !isChecking,
+                    onClick = onCheckNow,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (isChecking) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    } else {
+                        Text("Check now")
+                    }
+                }
+                Button(
+                    onClick = { onOpenRelease(availableUrl) },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (availableTag != null) "Open $availableTag" else "Releases",
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+            }
         }
     }
 }

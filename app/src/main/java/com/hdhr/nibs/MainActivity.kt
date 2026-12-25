@@ -1,5 +1,7 @@
 package com.hdhr.nibs
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +14,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hdhr.nibs.data.bridge.BridgeSyncScheduler
+import com.hdhr.nibs.data.update.GitHubUpdateChecker
 import com.hdhr.nibs.service.NotificationAccessHelper
 import com.hdhr.nibs.ui.MainViewModel
 import com.hdhr.nibs.ui.TransactionsScreen
@@ -26,6 +29,8 @@ class MainActivity : ComponentActivity() {
             copyPreferences = app.copyPreferences,
             bridgePreferences = app.bridgePreferences,
             bridgeApiClient = app.bridgeApiClient,
+            updatePreferences = app.updatePreferences,
+            updateChecker = app.updateChecker,
             onRetryBridge = { BridgeSyncScheduler.enqueue(app, replace = true, includeRejected = true) },
             onCancelBridge = { BridgeSyncScheduler.cancel(app) },
         )
@@ -35,6 +40,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         viewModel.setListenerEnabled(NotificationAccessHelper.isEnabled(this))
+        viewModel.checkForUpdatesIfEnabled()
 
         setContent {
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -67,6 +73,16 @@ class MainActivity : ComponentActivity() {
                     onTestBridgeConnection = viewModel::testBridgeConnection,
                     onRetryPendingForwards = viewModel::retryPendingForwards,
                     onDismissFailedForwards = viewModel::dismissFailedForwards,
+                    onSetUpdateCheckChoice = viewModel::setUpdateCheckChoice,
+                    onCheckForUpdatesNow = viewModel::checkForUpdatesNow,
+                    onOpenReleaseUrl = { rawUrl ->
+                        val target = rawUrl?.takeIf { GitHubUpdateChecker.isAllowedReleaseUrl(it) }
+                            ?: GitHubUpdateChecker.RELEASES_PAGE_URL
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                        }
+                    },
+                    onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                     onClearUnmatchedLog = viewModel::clearUnmatchedLog,
                     onOpenNotificationSettings = {
                         NotificationAccessHelper.openNotificationListenerSettings(this@MainActivity)

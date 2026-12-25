@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -73,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import com.hdhr.nibs.data.db.TransactionEntity
 import com.hdhr.nibs.data.format.CopyFormat
 import com.hdhr.nibs.data.format.CurrencyFormatter
+import com.hdhr.nibs.data.update.UpdateCheckResult
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.LocalTime
@@ -96,6 +99,10 @@ fun TransactionsScreen(
     onTestBridgeConnection: suspend (serverUrl: String, ingestToken: String) -> Result<String>,
     onRetryPendingForwards: () -> Unit,
     onDismissFailedForwards: () -> Unit,
+    onSetUpdateCheckChoice: (Boolean) -> Unit,
+    onCheckForUpdatesNow: suspend () -> UpdateCheckResult,
+    onOpenReleaseUrl: (String?) -> Unit,
+    onDismissUpdateBanner: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -166,6 +173,20 @@ fun TransactionsScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                }
+
+                AnimatedVisibility(visible = uiState.availableUpdate != null) {
+                    val release = uiState.availableUpdate
+                    if (release != null) {
+                        UpdateAvailableBanner(
+                            tagName = release.tagName,
+                            onOpenClick = { onOpenReleaseUrl(release.htmlUrl) },
+                            onDismissClick = onDismissUpdateBanner,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
                 }
 
                 if (uiState.sections.isEmpty()) {
@@ -270,8 +291,84 @@ fun TransactionsScreen(
             onTestBridgeConnection = onTestBridgeConnection,
             onRetryPendingForwards = onRetryPendingForwards,
             onDismissFailedForwards = onDismissFailedForwards,
+            onSetUpdateCheckChoice = onSetUpdateCheckChoice,
+            onCheckForUpdatesNow = onCheckForUpdatesNow,
+            onOpenReleaseUrl = onOpenReleaseUrl,
             onClearUnmatchedLog = onClearUnmatchedLog,
         )
+    }
+
+    if (!uiState.updatePrefs.hasPromptedOnFirstLaunch) {
+        AlertDialog(
+            onDismissRequest = { onSetUpdateCheckChoice(false) },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                )
+            },
+            title = { Text("Check for updates?") },
+            text = {
+                Text(
+                    "Allow Nibs to check GitHub Releases over HTTPS when you open the app? " +
+                        "Choose Not now to stay offline unless you enable the Telegram bridge. " +
+                        "You can change this anytime in Settings.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onSetUpdateCheckChoice(true) }) {
+                    Text("Enable")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { onSetUpdateCheckChoice(false) }) {
+                    Text("Not now")
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun UpdateAvailableBanner(
+    tagName: String,
+    onOpenClick: () -> Unit,
+    onDismissClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier,
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SystemUpdate,
+                contentDescription = null,
+            )
+            Text(
+                text = "Update available: $tagName",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onOpenClick) {
+                Text("Open")
+            }
+            IconButton(onClick = onDismissClick) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss update notice",
+                )
+            }
+        }
     }
 }
 
