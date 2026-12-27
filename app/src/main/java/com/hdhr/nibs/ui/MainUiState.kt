@@ -7,6 +7,7 @@ import com.hdhr.nibs.data.db.UnmatchedNotificationEntity
 import com.hdhr.nibs.data.format.CopyFormat
 import com.hdhr.nibs.data.update.ReleaseInfo
 import com.hdhr.nibs.data.update.UpdatePrefsState
+import com.hdhr.nibs.service.ListenerDiagnosticsState
 
 data class DateSection(
     val localDate: String,
@@ -22,6 +23,7 @@ data class MainUiState(
     val selectedTotalIdr: Long = 0L,
     val copyFormat: CopyFormat = CopyFormat.WITH_RP,
     val isListenerEnabled: Boolean = false,
+    val listenerDiagnostics: ListenerDiagnosticsState = ListenerDiagnosticsState(),
     val unmatchedNotifications: List<UnmatchedNotificationEntity> = emptyList(),
     val bridgeConfig: BridgeConfig = BridgeConfig(),
     val pendingForwards: List<PendingForwardEntity> = emptyList(),

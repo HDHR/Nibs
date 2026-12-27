@@ -15,12 +15,23 @@ data class RawNotificationSnapshot(
     val bigText: String?,
 )
 
+enum class IngestOutcome {
+    IgnoredPackage,
+    SkippedGroupSummary,
+    MatchedSaved,
+    MatchedDuplicate,
+    UnmatchedLogged,
+}
+
 class NotificationIngestHandler(
     private val repository: TransactionRepository,
 ) {
-    suspend fun handle(snapshot: RawNotificationSnapshot) {
-        if (snapshot.packageName != HONEST_PACKAGE || snapshot.isGroupSummary) {
-            return
+    suspend fun handle(snapshot: RawNotificationSnapshot): IngestOutcome {
+        if (snapshot.packageName != HONEST_PACKAGE) {
+            return IngestOutcome.IgnoredPackage
+        }
+        if (snapshot.isGroupSummary) {
+            return IngestOutcome.SkippedGroupSummary
         }
 
         val title = snapshot.title.orEmpty()
@@ -39,15 +50,16 @@ class NotificationIngestHandler(
             chosenBody = rawBigText
         }
 
-        when (val result = parsed) {
+        return when (val result = parsed) {
             is ParseResult.Matched -> {
-                repository.saveCapturedNotification(
+                val saved = repository.saveCapturedNotification(
                     merchant = result.merchant,
                     amountIdr = result.amountIdr,
                     postTimeMillis = snapshot.postTimeMillis,
                     sourceKey = snapshot.key,
                     rawText = chosenBody,
                 )
+                if (saved) IngestOutcome.MatchedSaved else IngestOutcome.MatchedDuplicate
             }
             is ParseResult.Unmatched -> {
                 repository.logUnmatchedNotification(
@@ -56,18 +68,24 @@ class NotificationIngestHandler(
                     postTimeMillis = snapshot.postTimeMillis,
                     reason = result.reason,
                 )
+                IngestOutcome.UnmatchedLogged
             }
         }
     }
 
-    suspend fun handleBatch(snapshots: List<RawNotificationSnapshot>) {
+    suspend fun handleBatch(
+        snapshots: List<RawNotificationSnapshot>,
+        onOutcome: (IngestOutcome) -> Unit = {},
+        onError: (Throwable) -> Unit = {},
+    ) {
         snapshots.forEach { snapshot ->
             try {
-                handle(snapshot)
+                onOutcome(handle(snapshot))
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
+            } catch (e: Throwable) {
                 // Isolate per-item DB/runtime failures so remaining shade notifications still process
+                onError(e)
             }
         }
     }

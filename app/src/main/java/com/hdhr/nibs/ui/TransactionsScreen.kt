@@ -105,6 +105,7 @@ fun TransactionsScreen(
     onDismissUpdateBanner: () -> Unit,
     onClearUnmatchedLog: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReconnectListener: () -> Boolean,
     onOpenBatterySettings: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -285,6 +286,7 @@ fun TransactionsScreen(
             zoneId = zoneId,
             onDismiss = { showSettingsSheet = false },
             onOpenNotificationSettings = onOpenNotificationSettings,
+            onReconnectListener = onReconnectListener,
             onOpenBatterySettings = onOpenBatterySettings,
             onCopyFormatChanged = onCopyFormatChanged,
             onSaveBridgeConfig = onSaveBridgeConfig,

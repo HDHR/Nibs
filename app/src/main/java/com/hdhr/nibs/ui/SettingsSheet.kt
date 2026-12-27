@@ -83,6 +83,7 @@ fun SettingsSheet(
     zoneId: ZoneId,
     onDismiss: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
+    onReconnectListener: () -> Boolean,
     onOpenBatterySettings: () -> Unit,
     onCopyFormatChanged: (CopyFormat) -> Unit,
     onSaveBridgeConfig: (enabled: Boolean, serverUrl: String, ingestToken: String) -> String?,
@@ -144,54 +145,111 @@ fun SettingsSheet(
                 }
 
                 item(key = "listener_status") {
+                    val diag = uiState.listenerDiagnostics
+                    val cardColor = when {
+                        !uiState.isListenerEnabled -> MaterialTheme.colorScheme.errorContainer
+                        diag.isConnected -> MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.tertiaryContainer
+                    }
+                    val statusHeadline = when {
+                        !uiState.isListenerEnabled -> "Notification access required"
+                        diag.isConnected -> {
+                            val time = diag.lastConnectedAtMillis?.let {
+                                " · ${DateLabelFormatter.formatTime(it, zoneId)}"
+                            }.orEmpty()
+                            "Listener connected$time"
+                        }
+                        else -> "Access granted · Waiting to bind"
+                    }
+                    val lastEventText = diag.lastEventAtMillis?.let {
+                        DateLabelFormatter.formatTime(it, zoneId)
+                    } ?: "none"
+
                     Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (uiState.isListenerEnabled) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.errorContainer
-                            },
-                        ),
+                        colors = CardDefaults.cardColors(containerColor = cardColor),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = if (uiState.isListenerEnabled) {
-                                    Icons.Rounded.NotificationsActive
-                                } else {
-                                    Icons.Rounded.NotificationsOff
-                                },
-                                contentDescription = null,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (uiState.isListenerEnabled) {
-                                        "Notification access active"
-                                    } else {
-                                        "Notification access required"
-                                    },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "Reads only Honest (com.honestbank.android).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                            if (uiState.isListenerEnabled) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.CheckCircle,
-                                    contentDescription = "Enabled",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    imageVector = if (uiState.isListenerEnabled) {
+                                        Icons.Rounded.NotificationsActive
+                                    } else {
+                                        Icons.Rounded.NotificationsOff
+                                    },
+                                    contentDescription = null,
                                 )
-                            } else {
-                                Button(onClick = onOpenNotificationSettings) {
-                                    Text("Enable")
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = statusHeadline,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "Reads only Honest (com.honestbank.android).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                if (uiState.isListenerEnabled && diag.isConnected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Connected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                } else if (!uiState.isListenerEnabled) {
+                                    Button(onClick = onOpenNotificationSettings) {
+                                        Text("Enable")
+                                    }
+                                }
+                            }
+
+                            if (uiState.isListenerEnabled) {
+                                Text(
+                                    text = "Honest seen: ${diag.honestEventsReceived} · Skipped summaries: ${diag.skippedGroupSummaries} · Last: $lastEventText",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                                if (diag.lastError != null) {
+                                    Text(
+                                        text = "Last error: ${diag.lastError}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val rescanned = onReconnectListener()
+                                            showInSheetMessage(
+                                                if (rescanned) "Rescanning Honest notifications" else "Rebind requested",
+                                            )
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Text(
+                                            text = if (diag.isConnected) "Rescan" else "Reconnect",
+                                            modifier = Modifier.padding(start = 4.dp),
+                                        )
+                                    }
+                                    if (!diag.isConnected) {
+                                        TextButton(onClick = onOpenNotificationSettings) {
+                                            Text("Toggle access")
+                                        }
+                                    }
                                 }
                             }
                         }

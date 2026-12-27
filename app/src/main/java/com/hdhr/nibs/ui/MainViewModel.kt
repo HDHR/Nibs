@@ -20,6 +20,7 @@ import com.hdhr.nibs.data.update.UpdateCheckResult
 import com.hdhr.nibs.data.update.UpdateChecker
 import com.hdhr.nibs.data.update.UpdatePreferences
 import com.hdhr.nibs.data.update.UpdatePrefsState
+import com.hdhr.nibs.service.ListenerDiagnosticsState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +41,7 @@ class MainViewModel(
     private val bridgeApiClient: BridgeApiClient = NoOpBridgeApiClient,
     private val updatePreferences: UpdatePreferences = NoOpUpdatePreferences,
     private val updateChecker: UpdateChecker = NoOpUpdateChecker,
+    private val listenerDiagnosticsState: StateFlow<ListenerDiagnosticsState> = DefaultDiagnosticsFlow,
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
     private val onRetryBridge: () -> Unit = {},
     private val onCancelBridge: () -> Unit = {},
@@ -106,12 +108,14 @@ class MainViewModel(
         bridgePreferences.config,
         repository.observePendingForwards(),
         updateState,
-    ) { base, bridgeConfig, pendingForwards, (updatePrefs, release) ->
+        listenerDiagnosticsState,
+    ) { base, bridgeConfig, pendingForwards, (updatePrefs, release), diagnostics ->
         base.copy(
             bridgeConfig = bridgeConfig,
             pendingForwards = pendingForwards,
             updatePrefs = updatePrefs,
             availableUpdate = release,
+            listenerDiagnostics = diagnostics,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -120,6 +124,7 @@ class MainViewModel(
             copyFormat = copyPreferences.copyFormat.value,
             bridgeConfig = bridgePreferences.config.value,
             updatePrefs = updatePreferences.state.value,
+            listenerDiagnostics = listenerDiagnosticsState.value,
         ),
     )
 
@@ -352,6 +357,9 @@ class MainViewModel(
             override suspend fun checkForUpdate(currentVersion: String): UpdateCheckResult =
                 UpdateCheckResult.UpToDate(currentVersion)
         }
+
+        private val DefaultDiagnosticsFlow: StateFlow<ListenerDiagnosticsState> =
+            MutableStateFlow(ListenerDiagnosticsState()).asStateFlow()
     }
 
     fun setCopyFormat(format: CopyFormat) {
@@ -371,6 +379,7 @@ class MainViewModel(
         private val bridgeApiClient: BridgeApiClient,
         private val updatePreferences: UpdatePreferences,
         private val updateChecker: UpdateChecker,
+        private val listenerDiagnosticsState: StateFlow<ListenerDiagnosticsState>,
         private val onRetryBridge: () -> Unit,
         private val onCancelBridge: () -> Unit,
     ) : ViewModelProvider.Factory {
@@ -384,6 +393,7 @@ class MainViewModel(
                 bridgeApiClient = bridgeApiClient,
                 updatePreferences = updatePreferences,
                 updateChecker = updateChecker,
+                listenerDiagnosticsState = listenerDiagnosticsState,
                 onRetryBridge = onRetryBridge,
                 onCancelBridge = onCancelBridge,
             ) as T

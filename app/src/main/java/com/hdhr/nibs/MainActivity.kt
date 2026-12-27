@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hdhr.nibs.data.bridge.BridgeSyncScheduler
 import com.hdhr.nibs.data.update.GitHubUpdateChecker
+import com.hdhr.nibs.service.HonestNotificationListenerService
 import com.hdhr.nibs.service.NotificationAccessHelper
 import com.hdhr.nibs.ui.MainViewModel
 import com.hdhr.nibs.ui.TransactionsScreen
@@ -31,15 +32,25 @@ class MainActivity : ComponentActivity() {
             bridgeApiClient = app.bridgeApiClient,
             updatePreferences = app.updatePreferences,
             updateChecker = app.updateChecker,
+            listenerDiagnosticsState = app.listenerDiagnostics.state,
             onRetryBridge = { BridgeSyncScheduler.enqueue(app, replace = true, includeRejected = true) },
             onCancelBridge = { BridgeSyncScheduler.cancel(app) },
         )
     }
 
+    private fun refreshListenerStatus() {
+        val app = application as NibsApplication
+        val enabled = NotificationAccessHelper.isEnabled(this)
+        viewModel.setListenerEnabled(enabled)
+        if (enabled && !app.listenerDiagnostics.state.value.isConnected && app.listenerDiagnostics.shouldAttemptAutoRebind()) {
+            NotificationAccessHelper.requestRebind(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        viewModel.setListenerEnabled(NotificationAccessHelper.isEnabled(this))
+        refreshListenerStatus()
         viewModel.checkForUpdatesIfEnabled()
 
         setContent {
@@ -47,7 +58,7 @@ class MainActivity : ComponentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        viewModel.setListenerEnabled(NotificationAccessHelper.isEnabled(this@MainActivity))
+                        refreshListenerStatus()
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -86,6 +97,13 @@ class MainActivity : ComponentActivity() {
                     onClearUnmatchedLog = viewModel::clearUnmatchedLog,
                     onOpenNotificationSettings = {
                         NotificationAccessHelper.openNotificationListenerSettings(this@MainActivity)
+                    },
+                    onReconnectListener = {
+                        val rescanned = HonestNotificationListenerService.triggerRescan()
+                        if (!rescanned) {
+                            NotificationAccessHelper.requestRebind(this@MainActivity)
+                        }
+                        rescanned
                     },
                     onOpenBatterySettings = {
                         NotificationAccessHelper.openBatteryOptimizationSettings(this@MainActivity)

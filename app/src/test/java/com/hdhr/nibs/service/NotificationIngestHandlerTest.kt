@@ -51,7 +51,7 @@ class NotificationIngestHandlerTest {
         val repo = RecordingRepository()
         val handler = NotificationIngestHandler(repo)
 
-        handler.handle(
+        val outcome = handler.handle(
             RawNotificationSnapshot(
                 packageName = NotificationIngestHandler.HONEST_PACKAGE,
                 key = "g1",
@@ -63,6 +63,7 @@ class NotificationIngestHandlerTest {
             ),
         )
 
+        assertEquals(IngestOutcome.SkippedGroupSummary, outcome)
         assertTrue(repo.saved.isEmpty())
         assertTrue(repo.unmatched.isEmpty())
     }
@@ -192,8 +193,9 @@ class NotificationIngestHandlerTest {
         val repo = RecordingRepository(failOnMerchant = "FailShop")
         val handler = NotificationIngestHandler(repo)
 
+        val errors = mutableListOf<Throwable>()
         handler.handleBatch(
-            listOf(
+            snapshots = listOf(
                 RawNotificationSnapshot(
                     NotificationIngestHandler.HONEST_PACKAGE,
                     "f1",
@@ -213,8 +215,10 @@ class NotificationIngestHandlerTest {
                     null,
                 ),
             ),
+            onError = { errors += it },
         )
 
+        assertEquals(1, errors.size)
         assertEquals(1, repo.saved.size)
         assertEquals("DANA", repo.saved.single().merchant)
     }

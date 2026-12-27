@@ -16,10 +16,15 @@ import com.hdhr.nibs.data.update.DefaultUpdatePreferences
 import com.hdhr.nibs.data.update.GitHubUpdateChecker
 import com.hdhr.nibs.data.update.UpdateChecker
 import com.hdhr.nibs.data.update.UpdatePreferences
+import com.hdhr.nibs.service.ListenerDiagnostics
 import com.hdhr.nibs.service.NotificationIngestHandler
 
 class NibsApplication : Application() {
     val database: NibsDatabase by lazy { NibsDatabase.create(this) }
+
+    val listenerDiagnostics: ListenerDiagnostics by lazy {
+        ListenerDiagnostics()
+    }
 
     val bridgePreferences: BridgePreferences by lazy {
         DefaultBridgePreferences.create(this)
